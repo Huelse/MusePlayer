@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/app/MusePlayer/" />
+    <title>MusePlayer</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="player.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>
+        <img id="appIcon" hidden src="icon.svg" width="32" height="32" alt="" />
+        <span id="filename" dir="auto" aria-live="polite"></span>
+      </strong>
+      <button id="open" data-icon="folder">打开目录</button>
+      <button id="info" data-icon="info" title="编码参数" disabled></button>
+      <button
+        id="queue"
+        data-icon="list"
+        title="播放列表"
+        aria-expanded="false"
+      ></button>
+    </header>
+    <main>
+      <section id="deck">
+        <div id="stage">
+          <video playsinline preload="metadata" hidden></video>
+          <div id="hero">
+            <small id="artist">M U S E P L A Y E R</small>
+            <h1>选择影音文件</h1>
+            <button id="choose" data-icon="folder">打开媒体目录</button>
+            <p id="hint">也可以在飞牛文件管理中双击音频或视频</p>
+          </div>
+          <div id="notice" role="status" hidden></div>
+        </div>
+        <div id="analysis" hidden>
+          <div>
+            <button id="wave" class="active">波形</button
+            ><button id="fft">频谱</button><small id="scale">实时振幅</small>
+          </div>
+          <canvas></canvas>
+        </div>
+        <footer>
+          <div id="timeline">
+            <time>00:00</time
+            ><input
+              id="seek"
+              type="range"
+              min="0"
+              max="1000"
+              value="0"
+              aria-label="播放进度"
+            /><time>00:00</time>
+          </div>
+          <div id="controls">
+            <div>
+              <button id="mute" data-icon="sound" title="静音"></button
+              ><input
+                id="volume"
+                type="range"
+                min="0"
+                max="100"
+                value="85"
+                aria-label="音量"
+              />
+              <button
+                id="toggleAnalysis"
+                data-icon="levels"
+                aria-controls="analysis"
+                aria-expanded="false"
+                title="显示波形与频谱"
+                disabled
+              ></button>
+            </div>
+            <div>
+              <button id="prev" data-icon="prev" title="上一首"></button
+              ><button id="play" data-icon="play" title="播放"></button
+              ><button id="next" data-icon="next" title="下一首"></button>
+            </div>
+            <div>
+              <select id="quality" aria-label="播放质量">
+                <option value="original">原始</option>
+                <option value="720">720P</option>
+                <option value="360">360P</option>
+                <option value="audio">AAC</option>
+              </select>
+              <button id="full" data-icon="full" title="全屏"></button>
+            </div>
+          </div>
+        </footer>
+      </section>
+      <aside hidden>
+        <div>
+          <b>播放列表</b
+          ><button id="close" data-icon="close" title="关闭"></button>
+        </div>
+        <p id="folder">尚未打开目录</p>
+        <nav></nav>
+      </aside>
+    </main>
+    <dialog>
+      <div>
+        <b>编码参数</b
+        ><button id="done" data-icon="close" title="关闭"></button>
+      </div>
+      <article></article>
+    </dialog>
+  </body>
+</html>

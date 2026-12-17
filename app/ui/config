@@ -1,0 +1,20 @@
+{
+  ".url": {
+    "MusePlayer.Application": {
+      "title": "MusePlayer",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/MusePlayer",
+      "gatewaySocket": "app.sock",
+      "url": "/app/MusePlayer/",
+      "allUsers": true,
+      "fileTypes": [
+        "mp4", "m4v", "mkv", "webm", "mov", "avi", "flv", "ts", "mts", "m2ts",
+        "mpg", "mpeg", "vob", "wmv", "asf", "rm", "rmvb", "3gp", "ogv", "mxf",
+        "mp3", "flac", "wav", "wave", "m4a", "m4b", "aac", "ogg", "oga", "opus",
+        "wma", "ape", "alac", "aif", "aiff", "ac3", "eac3", "dts", "wv", "dsf", "dff", "mka", "amr"
+      ]
+    }
+  }
+}

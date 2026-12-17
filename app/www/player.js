@@ -1,0 +1,434 @@
+import { authorize, authorizeDirectory, picker } from "./picker.js";
+import { scope } from "./scope.js";
+
+const $ = (id) => document.getElementById(id);
+const video = document.querySelector("video");
+const times = document.querySelectorAll("time");
+const aside = document.querySelector("aside");
+const nav = document.querySelector("nav");
+const quality = $("quality");
+const seek = $("seek");
+const analysis = scope(video, document.querySelector("canvas"), $("scale"));
+const volume = $("volume");
+const preferences = {
+  queue: innerWidth > 800,
+  videoQuality: "original",
+  audioQuality: "original",
+  volume: Number(volume.value),
+  muted: false,
+};
+for (const key of Object.keys(preferences)) {
+  try {
+    const saved = JSON.parse(localStorage.getItem("MusePlayer." + key));
+    if (typeof saved === typeof preferences[key]) preferences[key] = saved;
+  } catch {
+    // Storage can be unavailable inside an embedded player.
+  }
+}
+function remember(key, value) {
+  preferences[key] = value;
+  try {
+    localStorage.setItem("MusePlayer." + key, JSON.stringify(value));
+  } catch {
+    // Keep the in-memory preference for this window.
+  }
+}
+const qualityKey = () => (video.hidden ? "audioQuality" : "videoQuality");
+const icons = {
+  levels: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
+  folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z M3 10h18",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5m0-9v.5",
+  list: "M4 5h16M4 12h16M4 19h10",
+  prev: "M5 5v14M19 5 8 12l11 7Z",
+  next: "M19 5v14M5 5l11 7-11 7Z",
+  play: "M7 4l13 8-13 8Z",
+  pause: "M6 5h4v14H6ZM14 5h4v14h-4Z",
+  sound: "M3 9h4l5-4v14l-5-4H3ZM16 9q3 3 0 6M19 6q6 6 0 12",
+  mute: "M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5",
+  full: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
+  close: "M6 6l12 12M18 6 6 18",
+};
+function icon(el, key, title) {
+  el.querySelector("svg")?.remove();
+  el.insertAdjacentHTML(
+    "afterbegin",
+    `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`,
+  );
+  if (title) el.title = title;
+}
+document
+  .querySelectorAll("[data-icon]")
+  .forEach((el) => icon(el, el.dataset.icon));
+
+let folder = "",
+  files = [],
+  index = -1,
+  metadata,
+  offset = 0,
+  duration = 0,
+  revision = 0,
+  scrubbing = false;
+const filename = () => files[index];
+const path = () => folder + "/" + filename();
+const position = () => offset + video.currentTime;
+const endpoint = (route, args) => route + "?" + new URLSearchParams(args);
+function notice(text = "") {
+  $("notice").textContent = text;
+  $("notice").hidden = !text;
+}
+async function request(route, path) {
+  const response = await fetch(endpoint(route, { path }));
+  const result = await response.json();
+  if (!response.ok)
+    throw Object.assign(Error(result.error), { directory: result.directory });
+  return result;
+}
+function queue(show) {
+  remember("queue", show);
+  renderQueue(show);
+}
+function renderQueue(show) {
+  aside.hidden = !show;
+  $("queue").setAttribute("aria-expanded", String(show));
+  nav.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+}
+async function browse(directory, name) {
+  const token = ++revision;
+  notice("读取目录…");
+  try {
+    let names;
+    try {
+      names = await request("list", directory);
+    } catch (error) {
+      if (token !== revision || error.directory !== directory) throw error;
+      notice("等待目录授权…");
+      if (
+        !(await authorizeDirectory(directory, (p) =>
+          confirm("授权读取目录 " + p + "？"),
+        ))
+      )
+        throw Error("未授权该目录");
+      names = await request("list", directory);
+    }
+    if (token !== revision) return;
+    folder = directory;
+    files = names.sort(new Intl.Collator("zh-CN", { numeric: true }).compare);
+    $("folder").textContent = folder + " · " + files.length + " 项";
+    nav.replaceChildren(
+      ...files.map((file, i) => {
+        const row = document.createElement("button");
+        const span = document.createElement("span");
+        span.textContent = file;
+        row.title = file;
+        row.append(String(i + 1).padStart(2, "0"), span);
+        row.onclick = () => select(i);
+        return row;
+      }),
+    );
+
+    select(name ? files.indexOf(name) : files.length ? 0 : -1);
+  } catch (error) {
+    if (token === revision) notice(error.message);
+  }
+}
+async function select(i) {
+  const token = ++revision;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  metadata = null;
+  index = i;
+  const name = filename() || "";
+  $("filename").textContent = name;
+  $("filename").title = name;
+  document.title = name || "MusePlayer";
+  $("toggleAnalysis").disabled = true;
+  showAnalysis(false);
+  scrubbing = false;
+  duration = offset = 0;
+  quality.value = "original";
+  $("info").disabled = true;
+  $("prev").disabled = i <= 0;
+  $("next").disabled = i >= files.length - 1;
+  quality.disabled = seek.disabled = true;
+  nav.querySelector(".active")?.classList.remove("active");
+  video.hidden = true;
+  $("hero").hidden = false;
+  $("choose").hidden = i >= 0;
+  $("hint").hidden = i >= 0;
+  $("artist").textContent = "M U S E P L A Y E R";
+  document.querySelector("h1").textContent = filename() || "选择影音文件";
+  update();
+  if (i < 0) {
+    if (folder)
+      notice(
+        files.length
+          ? "目标文件不可读，请从列表中选择"
+          : "此目录没有可播放的文件",
+      );
+    return;
+  }
+  nav.children[i].classList.add("active");
+  nav.children[i].scrollIntoView({ block: "nearest" });
+
+  notice("读取媒体信息…");
+  try {
+    const info = await request("info", path());
+    if (token !== revision) return;
+    metadata = info;
+    $("info").disabled = false;
+    duration = Number(info.format.duration) || 0;
+    video.hidden = !info.streams.some(
+      (s) => s.codec_type === "video" && !s.disposition?.attached_pic,
+    );
+    $("hero").hidden = !video.hidden;
+    const tags = info.format.tags || {};
+    $("artist").textContent = tags.artist || tags.ARTIST || "A U D I O";
+    document.querySelector("h1").textContent =
+      tags.title || tags.TITLE || filename();
+  } catch (error) {
+    if (token !== revision) return;
+    video.hidden = false;
+    $("hero").hidden = true;
+    notice(error.message + "，尝试直接播放");
+  }
+  for (const option of quality.options)
+    option.hidden =
+      !!metadata &&
+      option.value !== "original" &&
+      video.hidden !== (option.value === "audio");
+  const preferred = preferences[qualityKey()];
+  if (
+    Array.from(quality.options).some(
+      (option) => !option.hidden && option.value === preferred,
+    )
+  )
+    quality.value = preferred;
+  $("toggleAnalysis").disabled = false;
+  showAnalysis(video.hidden);
+  quality.disabled = false;
+  load(0, true);
+}
+function load(t, play) {
+  const original = quality.value === "original";
+  offset = original ? 0 : t;
+  video.src = endpoint("play", {
+    path: path(),
+    quality: quality.value,
+    start: offset,
+  });
+  video.onloadedmetadata = () => {
+    if (original && Number.isFinite(video.duration)) duration = video.duration;
+    if (original && t) video.currentTime = t;
+    update();
+  };
+  if (play) start();
+  else notice();
+}
+async function start() {
+  try {
+    await video.play();
+  } catch (error) {
+    if (error.name === "NotAllowedError") notice("点击播放继续");
+  }
+}
+video.onerror = () => {
+  if (!video.hasAttribute("src")) return;
+  if (quality.value === "original" && metadata) {
+    quality.value = video.hidden ? "audio" : "720";
+    load(position() || 0, true);
+  } else notice("无法播放，请检查权限、编码器或切换播放质量");
+};
+video.onplaying = () => {
+  notice();
+  if (!$("analysis").hidden) analysis.activate();
+};
+video.onplay = () => icon($("play"), "pause", "暂停");
+video.onpause = () => icon($("play"), "play", "播放");
+video.onended = () => {
+  if (index + 1 < files.length) select(index + 1);
+};
+function clock(seconds) {
+  const t = Math.floor(seconds) || 0;
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60]
+    .slice(t >= 3600 ? 0 : 1)
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+}
+function fill(el) {
+  el.style.setProperty("--value", (el.value / el.max) * 100 + "%");
+}
+function update() {
+  seek.disabled = !duration;
+  if (!scrubbing) seek.value = duration ? (position() / duration) * 1000 : 0;
+  fill(seek);
+  times[0].textContent = clock(
+    scrubbing ? (duration * seek.value) / 1000 : position(),
+  );
+  times[1].textContent = clock(duration);
+}
+video.ontimeupdate = update;
+seek.oninput = () => {
+  scrubbing = true;
+  update();
+};
+seek.onchange = () => seekTo((duration * seek.value) / 1000);
+function seekTo(seconds) {
+  if (!duration) return;
+  scrubbing = false;
+  // A transcoder cannot start at EOF. Keep the final frame reachable.
+  const limit = quality.value === "original" ? duration : duration - 0.1;
+  const t = Math.max(0, Math.min(seconds, limit));
+  if (quality.value === "original") video.currentTime = t;
+  else load(t, !video.paused);
+  update();
+}
+quality.onchange = () => {
+  remember(qualityKey(), quality.value);
+  quality.blur();
+  load(position(), !video.paused || !!video.error);
+};
+$("prev").onclick = () => select(index - 1);
+$("next").onclick = () => select(index + 1);
+$("play").onclick = () => {
+  if (index < 0) return $("open").click();
+  if (video.ended && offset) return load(0, true);
+  if (video.paused) start();
+  else video.pause();
+};
+video.onclick = $("play").onclick;
+function applyVolume() {
+  video.volume = volume.valueAsNumber / 100;
+  video.muted = preferences.muted;
+  fill(volume);
+  icon(
+    $("mute"),
+    video.muted || !video.volume ? "mute" : "sound",
+    video.muted ? "取消静音" : "静音",
+  );
+}
+volume.value = preferences.volume;
+applyVolume();
+volume.oninput = () => {
+  remember("volume", volume.valueAsNumber);
+  if (preferences.muted) remember("muted", false);
+  applyVolume();
+};
+$("mute").onclick = () => {
+  remember("muted", !video.muted);
+  applyVolume();
+};
+$("full").onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("deck").requestFullscreen();
+  } catch {
+    notice("当前窗口不允许全屏");
+  }
+};
+$("queue").onclick = () => queue(aside.hidden);
+$("close").onclick = () => queue(false);
+function showAnalysis(visible) {
+  $("analysis").hidden = !visible;
+  const toggle = $("toggleAnalysis");
+  toggle.setAttribute("aria-expanded", String(visible));
+  toggle.title = visible ? "收起波形与频谱" : "显示波形与频谱";
+}
+$("toggleAnalysis").onclick = () => {
+  showAnalysis($("analysis").hidden);
+  if (!$("analysis").hidden) analysis.resume();
+};
+for (const id of ["wave", "fft"])
+  $(id).onclick = () => {
+    $("wave").classList.toggle("active", id === "wave");
+    $("fft").classList.toggle("active", id === "fft");
+    analysis.mode(id === "fft");
+  };
+$("open").onclick = $("choose").onclick = async () => {
+  try {
+    const dir = await authorize();
+    if (dir) browse(dir);
+  } catch (error) {
+    notice(error.message);
+  }
+};
+$("info").onclick = () => {
+  const article = document.querySelector("article");
+  article.replaceChildren();
+  function section(title, data) {
+    const h = document.createElement("h3");
+    h.textContent = title;
+    const dl = document.createElement("dl");
+    for (const [key, value] of Object.entries(data)) {
+      const term = document.createElement("dt"),
+        detail = document.createElement("dd");
+      term.textContent = key;
+      detail.textContent =
+        typeof value === "object" ? JSON.stringify(value) : value;
+      dl.append(term, detail);
+    }
+    article.append(h, dl);
+  }
+  section(filename(), metadata.format);
+  metadata.streams.forEach((s) =>
+    section("#" + s.index + " · " + s.codec_type + " · " + s.codec_name, s),
+  );
+  document.querySelector("dialog").showModal();
+};
+$("done").onclick = () => document.querySelector("dialog").close();
+window.addEventListener("pointerdown", () => {
+  if (!$("analysis").hidden) analysis.resume();
+});
+async function closePlayer() {
+  video.pause();
+  try {
+    const sdk = await picker;
+    if (sdk && !sdk.isStandaloneWeb) return await sdk.close();
+    window.close();
+  } catch {
+    // The host may not allow closing this window.
+  }
+  notice("请使用窗口关闭按钮退出播放器");
+}
+window.addEventListener("keydown", (event) => {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    document.querySelector("dialog[open]") ||
+    event.target.isContentEditable
+  )
+    return;
+  const key = event.key;
+  if (key === "Escape") {
+    if (!document.fullscreenElement && !event.repeat) closePlayer();
+    return;
+  }
+  if (event.target === quality && quality.matches(":focus-visible")) return;
+  if (key === " " && index >= 0) {
+    event.preventDefault();
+    if (event.repeat) return;
+    if (!$("analysis").hidden) analysis.resume();
+    $("play").click();
+  } else if (key === "ArrowUp" || key === "ArrowDown") {
+    event.preventDefault();
+    volume.valueAsNumber += key === "ArrowUp" ? 5 : -5;
+    volume.oninput();
+  } else if (key === "ArrowLeft" || key === "ArrowRight") {
+    event.preventDefault();
+    seekTo(position() + (key === "ArrowRight" ? 5 : -5));
+  }
+});
+// fnOS already shows the app icon in its window title bar.
+picker.then((sdk) => {
+  const standalone = sdk?.isStandaloneWeb ?? window.self === window.top;
+  $("appIcon").hidden = !standalone;
+});
+renderQueue(preferences.queue);
+select(-1);
+const initial = new URLSearchParams(location.search).get("path");
+if (initial)
+  browse(initial.slice(0, initial.lastIndexOf("/")), initial.split("/").pop());

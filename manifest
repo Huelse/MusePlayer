@@ -1,0 +1,13 @@
+appname = MusePlayer
+version = 1.0.4
+display_name = MusePlayer
+desc = 双击播放影音文件，浏览同目录播放列表，查看编码参数、实时波形与频谱，支持原画直放和 720P、360P 实时转码。
+platform = all
+source = thirdparty
+maintainer = Huelse
+distributor = Huelse
+micro_app = true
+desktop_uidir = ui
+desktop_applaunchname = MusePlayer.Application
+os_min_version = 1.2.0401
+ctl_stop = true
