@@ -280,8 +280,31 @@ input::-webkit-slider-thumb {
 #controls > div:last-child {
   justify-content: flex-end;
 }
+#volumeControl {
+  position: relative;
+  display: flex;
+}
 #volume {
   width: min(8vw, 100px);
+}
+#volumeTip {
+  position: absolute;
+  bottom: calc(50% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #30384c;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  visibility: hidden;
+}
+#volumeControl:hover #volumeTip,
+#volume:active + #volumeTip,
+#volumeTip.visible {
+  visibility: visible;
 }
 #play svg {
   fill: currentColor;
@@ -372,6 +395,10 @@ dd {
   }
   #volume {
     display: none;
+  }
+  #volumeControl {
+    position: absolute;
+    width: 32px;
   }
   select,
   #open {

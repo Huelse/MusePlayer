@@ -11,7 +11,7 @@
     </linearGradient>
   </defs>
   <rect width="128" height="128" rx="31" fill="url(#tile)"/>
-  <g transform="translate(-9.5 0)">
+  <g transform="translate(-5.5 0)">
     <path fill="url(#play)" d="M36 40 C36 24 44 20 57 26 L102 50 C114 56 114 72 102 78 L57 102 C44 108 36 104 36 88Z"/>
     <path d="M54 58v12 M66 46v36 M78 54v20 M90 61v6" stroke="#83f9d9" stroke-linecap="round" stroke-width="7"/>
   </g>

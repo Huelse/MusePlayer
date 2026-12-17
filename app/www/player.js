@@ -10,6 +10,8 @@ const quality = $("quality");
 const seek = $("seek");
 const analysis = scope(video, document.querySelector("canvas"), $("scale"));
 const volume = $("volume");
+const volumeTip = $("volumeTip");
+let volumeTipTimer;
 const preferences = {
   queue: innerWidth > 800,
   videoQuality: "original",
@@ -379,6 +381,8 @@ function applyVolume() {
   video.volume = volume.valueAsNumber / 100;
   video.muted = preferences.muted;
   fill(volume);
+  volumeTip.textContent = volume.value + "%";
+  volume.setAttribute("aria-valuetext", volumeTip.textContent);
   icon(
     $("mute"),
     video.muted || !video.volume ? "mute" : "sound",
@@ -391,6 +395,9 @@ volume.oninput = () => {
   remember("volume", volume.valueAsNumber);
   if (preferences.muted) remember("muted", false);
   applyVolume();
+  volumeTip.classList.add("visible");
+  clearTimeout(volumeTipTimer);
+  volumeTipTimer = setTimeout(() => volumeTip.classList.remove("visible"), 1000);
 };
 $("mute").onclick = () => {
   remember("muted", !video.muted);
