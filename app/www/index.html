@@ -14,7 +14,6 @@
         <img id="appIcon" hidden src="icon.svg" width="32" height="32" alt="" />
         <span id="filename" dir="auto" aria-live="polite"></span>
       </strong>
-      <button id="open" data-icon="folder">打开目录</button>
       <button id="info" data-icon="info" title="编码参数" disabled></button>
       <button
         id="queue"
@@ -34,7 +33,7 @@
             <p id="hint">也可以在飞牛文件管理中双击音频或视频</p>
           </div>
           <button id="compat" hidden title="仅本次使用兼容转码">
-            播放多次等待 · 切换兼容转码
+            播放多次等待 · 点击切换兼容转码
           </button>
           <div id="notice" role="status" hidden></div>
         </div>
@@ -97,8 +96,9 @@
       </section>
       <aside hidden>
         <div>
-          <b>播放列表</b
-          ><button id="close" data-icon="close" title="关闭"></button>
+          <b>播放列表</b>
+          <button id="open" data-icon="folder">打开目录</button>
+          <button id="close" data-icon="close" title="关闭"></button>
         </div>
         <p id="folder">尚未打开目录</p>
         <nav></nav>

@@ -72,9 +72,30 @@ const filename = () => files[index];
 const path = () => folder + "/" + filename();
 const position = () => offset + video.currentTime;
 const endpoint = (route, args) => route + "?" + new URLSearchParams(args);
+let loadingTimer;
 function notice(text = "") {
+  clearTimeout(loadingTimer);
+  loadingTimer = undefined;
+  renderNotice(text);
+}
+function renderNotice(text) {
   $("notice").textContent = text;
   $("notice").hidden = !text;
+}
+function beginLoading() {
+  // Keep one deadline across metadata lookup, source changes and seeking.
+  if (loadingTimer !== undefined) return;
+  renderNotice("");
+  loadingTimer = setTimeout(() => renderNotice("加载中…"), 3000);
+}
+function finishReadyLoad() {
+  if (
+    loadingTimer !== undefined &&
+    !video.seeking &&
+    video.readyState >=
+      (video.paused ? video.HAVE_CURRENT_DATA : video.HAVE_FUTURE_DATA)
+  )
+    notice();
 }
 async function request(route, path) {
   const response = await fetch(endpoint(route, { path }));
@@ -133,6 +154,7 @@ async function browse(directory, name) {
 }
 async function select(i) {
   const token = ++revision;
+  notice();
   dialog.close();
   hideCompatibility();
   video.pause();
@@ -173,7 +195,7 @@ async function select(i) {
   nav.children[i].classList.add("active");
   nav.children[i].scrollIntoView({ block: "nearest" });
 
-  notice("读取媒体信息…");
+  beginLoading();
   try {
     const info = await request("info", path());
     if (token !== revision) return;
@@ -192,7 +214,7 @@ async function select(i) {
     if (token !== revision) return;
     video.hidden = false;
     $("hero").hidden = true;
-    notice(error.message + "，尝试直接播放");
+    renderNotice(error.message + "，尝试直接播放");
   }
   for (const option of quality.options)
     option.hidden =
@@ -207,6 +229,7 @@ async function select(i) {
   )
     quality.value = preferred;
   $("toggleAnalysis").disabled = false;
+  if (!manualAnalysisMode) setAnalysisMode(video.hidden ? "fft" : "wave");
   showAnalysis(video.hidden);
   quality.disabled = false;
   load(0, true);
@@ -249,16 +272,23 @@ video.addEventListener("waiting", () => {
 });
 video.addEventListener("seeking", () => {
   playing = false;
+  if (video.seeking && !video.error) beginLoading();
 });
+video.addEventListener("seeked", finishReadyLoad);
+video.addEventListener("loadeddata", finishReadyLoad);
+video.addEventListener("canplay", finishReadyLoad);
 video.addEventListener("pause", () => {
   playing = false;
+  finishReadyLoad();
 });
 function load(t, play) {
+  beginLoading();
   hideCompatibility();
   waits = 0;
   playing = false;
   const original = quality.value === "original";
   offset = original ? 0 : t;
+  video.preload = play ? "metadata" : "auto";
   video.src = endpoint("play", {
     path: path(),
     quality: quality.value,
@@ -270,7 +300,6 @@ function load(t, play) {
     update();
   };
   if (play) start();
-  else notice();
 }
 async function start() {
   try {
@@ -294,6 +323,7 @@ video.onplaying = () => {
 video.onplay = () => icon($("play"), "pause", "暂停");
 video.onpause = () => icon($("play"), "play", "播放");
 video.onended = () => {
+  notice();
   if (index + 1 < files.length) select(index + 1);
 };
 function clock(seconds) {
@@ -386,11 +416,16 @@ $("toggleAnalysis").onclick = () => {
   showAnalysis($("analysis").hidden);
   if (!$("analysis").hidden) analysis.resume();
 };
+let manualAnalysisMode;
+function setAnalysisMode(id) {
+  $("wave").classList.toggle("active", id === "wave");
+  $("fft").classList.toggle("active", id === "fft");
+  analysis.mode(id === "fft");
+}
 for (const id of ["wave", "fft"])
   $(id).onclick = () => {
-    $("wave").classList.toggle("active", id === "wave");
-    $("fft").classList.toggle("active", id === "fft");
-    analysis.mode(id === "fft");
+    manualAnalysisMode = id;
+    setAnalysisMode(id);
   };
 $("open").onclick = $("choose").onclick = async () => {
   try {
