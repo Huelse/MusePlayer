@@ -97,11 +97,14 @@ class PlayerTests(unittest.TestCase):
                         '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2', str(source)], check=True)
         client, service = socket.socketpair()
         with client, service, source.open('rb') as stream:
-            for quality, height in [('360', 360), ('720', 450), ('audio', None)]:
+            for quality, height in [('360', 360), ('720', 450), ('1080', 450), ('audio', None)]:
                 out = self.root / 'output.mp4'
                 out.write_bytes(b''.join(media.transcode(stream.fileno(), quality, 0.5, service)))
                 with out.open('rb') as result:
                     info = media.probe(result.fileno())
                 self.assertEqual(info['streams'][0].get('height'), height)
+                if quality == '1080':
+                    self.assertEqual(info['streams'][0]['profile'], 'Main')
+                    self.assertEqual(info['streams'][0]['has_b_frames'], 0)
                 self.assertEqual(info['streams'][-1]['codec_name'], 'aac')
                 self.assertLess(float(info['format']['duration']), 1.9)

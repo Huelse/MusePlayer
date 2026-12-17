@@ -184,6 +184,7 @@ time {
 #play:hover {
   filter: brightness(1.12);
 }
+#compat,
 #notice {
   position: absolute;
   top: 12px;
@@ -195,6 +196,15 @@ time {
   text-align: center;
   width: max-content;
   max-width: 95%;
+}
+#compat {
+  top: auto;
+  bottom: 16px;
+  color: var(--mint);
+  background-color: #1b3041;
+}
+#compat:hover {
+  background-color: #254256;
 }
 #analysis,
 footer {

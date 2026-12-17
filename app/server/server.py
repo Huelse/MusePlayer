@@ -69,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
             start, end = media.byte_range(header, size)
         except ValueError:
             return self.headers_for(416, 'text/plain', 0, **{'Content-Range': f'bytes */{size}'})
-        extra = {'Accept-Ranges': 'bytes'}
+        extra = {'Accept-Ranges': 'bytes', 'X-Accel-Buffering': 'no'}
         if header:
             extra['Content-Range'] = f'bytes {start}-{end}/{size}'
         length = end - start + 1

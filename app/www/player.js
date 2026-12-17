@@ -133,6 +133,8 @@ async function browse(directory, name) {
 }
 async function select(i) {
   const token = ++revision;
+  dialog.close();
+  hideCompatibility();
   video.pause();
   video.removeAttribute("src");
   video.load();
@@ -209,7 +211,52 @@ async function select(i) {
   quality.disabled = false;
   load(0, true);
 }
+let compatTimer;
+function bufferedAhead() {
+  const { buffered, currentTime } = video;
+  for (let i = 0; i < buffered.length; i++) {
+    if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i))
+      return buffered.end(i) - currentTime;
+  }
+  return 0;
+}
+function offerCompatibility() {
+  if (compatTimer || quality.value !== "original") return;
+  $("compat").hidden = false;
+  compatTimer = setTimeout(() => {
+    $("compat").hidden = true;
+  }, 8000);
+}
+function hideCompatibility() {
+  clearTimeout(compatTimer);
+  compatTimer = null;
+  $("compat").hidden = true;
+}
+$("compat").onclick = () => {
+  quality.value = video.videoHeight > 720 ? "1080" : "720";
+  load(position(), !video.paused);
+};
+// A source change resets browser frame counters, including a transcoded seek.
+let waits = 0;
+let playing = false;
+video.addEventListener("waiting", () => {
+  if (playing && !video.seeking && !video.paused) {
+    waits++;
+    if (waits >= 2 && !video.hidden && bufferedAhead() < 1)
+      offerCompatibility();
+  }
+  playing = false;
+});
+video.addEventListener("seeking", () => {
+  playing = false;
+});
+video.addEventListener("pause", () => {
+  playing = false;
+});
 function load(t, play) {
+  hideCompatibility();
+  waits = 0;
+  playing = false;
   const original = quality.value === "original";
   offset = original ? 0 : t;
   video.src = endpoint("play", {
@@ -240,6 +287,7 @@ video.onerror = () => {
   } else notice("无法播放，请检查权限、编码器或切换播放质量");
 };
 video.onplaying = () => {
+  playing = true;
   notice();
   if (!$("analysis").hidden) analysis.activate();
 };
@@ -352,8 +400,39 @@ $("open").onclick = $("choose").onclick = async () => {
     notice(error.message);
   }
 };
+const dialog = document.querySelector("dialog");
+let diagnosticsTimer;
+function refreshDiagnostics() {
+  $("playMode").textContent =
+    quality.value === "original"
+      ? "原画直放"
+      : quality.selectedOptions[0].text + " 转码";
+  const stats = video.getVideoPlaybackQuality?.();
+  const total = stats?.totalVideoFrames;
+  const dropped = stats?.droppedVideoFrames;
+  $("frames").textContent = total
+    ? `${dropped} / ${total} (${((100 * dropped) / total).toFixed(2)}%)`
+    : "—";
+  const { videoWidth, videoHeight } = video;
+  $("resolution").textContent = videoWidth
+    ? `${videoWidth} × ${videoHeight}`
+    : "—";
+  $("buffer").textContent = bufferedAhead().toFixed(1) + " 秒";
+  const rate = Number(metadata?.format.bit_rate);
+  $("sourceRate").textContent =
+    rate > 0
+      ? (rate / 1e6).toFixed(2) + " Mbps · " + (rate / 8e6).toFixed(2) + " MB/s"
+      : "—";
+  $("waits").textContent = waits + " 次";
+}
+dialog.onclose = () => clearInterval(diagnosticsTimer);
 $("info").onclick = () => {
-  const article = document.querySelector("article");
+  $("diagnostics").hidden = video.hidden;
+  if (!video.hidden) {
+    refreshDiagnostics();
+    diagnosticsTimer = setInterval(refreshDiagnostics, 1000);
+  }
+  const article = $("details");
   article.replaceChildren();
   function section(title, data) {
     const h = document.createElement("h3");
@@ -373,9 +452,10 @@ $("info").onclick = () => {
   metadata.streams.forEach((s) =>
     section("#" + s.index + " · " + s.codec_type + " · " + s.codec_name, s),
   );
-  document.querySelector("dialog").showModal();
+  dialog.showModal();
+  document.querySelector("article").scrollTop = 0;
 };
-$("done").onclick = () => document.querySelector("dialog").close();
+$("done").onclick = () => dialog.close();
 window.addEventListener("pointerdown", () => {
   if (!$("analysis").hidden) analysis.resume();
 });

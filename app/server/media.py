@@ -10,6 +10,7 @@ from contextlib import contextmanager
 # Exclude playlist / concat demuxers, which can open additional paths.
 FORMATS = ('mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpegts,mpeg,asf,rm,ogg,mxf,'
            'mp3,flac,wav,aac,ape,aiff,ac3,eac3,dts,wv,dsf,iff,amr')
+VIDEO_RATES = {'1080': '4800k', '720': '2400k', '360': '640k'}
 SLOTS = threading.BoundedSemaphore(3)
 STOP = threading.Event()
 # Do not pass the application's gateway credentials to media decoders.
@@ -46,17 +47,20 @@ def probe(fd):
 
 
 def transcode(fd, quality, start, client):
-    if quality not in ('720', '360', 'audio') or not 0 <= start <= 1e8:
+    if (quality != 'audio' and quality not in VIDEO_RATES) or not 0 <= start <= 1e8:
         raise ValueError('无效的转码参数')
     cmd = source('ffmpeg', fd, '-nostdin', '-ss', str(start), '-threads', '2')
     if quality == 'audio':
         cmd += ['-map', '0:a:0']
     else:
-        rate = '2400k' if quality == '720' else '640k'
+        rate = VIDEO_RATES[quality]
         cmd += ['-map', '0:V:0', '-map', '0:a:0?', '-vf',
                 f"scale=-2:trunc(min(ih\\,{quality})/2)*2", '-pix_fmt', 'yuv420p',
                 '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '22',
                 '-maxrate', rate, '-bufsize', rate, '-force_key_frames', 'expr:gte(t,n_forced*2)']
+        if quality == '1080':
+            # Avoid B-frame reordering and limit reference frames in compatibility mode.
+            cmd += ['-profile:v', 'main', '-bf', '0', '-refs', '1']
     cmd += ['-c:a', 'aac', '-ac', '2', '-b:a', '128k', '-map_metadata', '-1',
             '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
             '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1']

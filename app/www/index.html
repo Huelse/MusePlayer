@@ -33,6 +33,9 @@
             <button id="choose" data-icon="folder">打开媒体目录</button>
             <p id="hint">也可以在飞牛文件管理中双击音频或视频</p>
           </div>
+          <button id="compat" hidden title="仅本次使用兼容转码">
+            播放多次等待 · 切换兼容转码
+          </button>
           <div id="notice" role="status" hidden></div>
         </div>
         <div id="analysis" hidden>
@@ -82,6 +85,7 @@
             <div>
               <select id="quality" aria-label="播放质量">
                 <option value="original">原始</option>
+                <option value="1080" title="兼容转码，最高 1080P">1080P</option>
                 <option value="720">720P</option>
                 <option value="360">360P</option>
                 <option value="audio">AAC</option>
@@ -105,7 +109,26 @@
         <b>编码参数</b
         ><button id="done" data-icon="close" title="关闭"></button>
       </div>
-      <article></article>
+      <article>
+        <section id="diagnostics" hidden>
+          <h3>播放状态 · 当前视频流</h3>
+          <dl>
+            <dt>播放方式</dt>
+            <dd id="playMode"></dd>
+            <dt>实际分辨率</dt>
+            <dd id="resolution"></dd>
+            <dt>掉帧 / 总帧数</dt>
+            <dd id="frames"></dd>
+            <dt>原片平均码率</dt>
+            <dd id="sourceRate"></dd>
+            <dt>向前缓冲</dt>
+            <dd id="buffer"></dd>
+            <dt>播放中等待</dt>
+            <dd id="waits"></dd>
+          </dl>
+        </section>
+        <div id="details"></div>
+      </article>
     </dialog>
   </body>
 </html>
