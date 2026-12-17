@@ -233,7 +233,6 @@ async function select(i) {
   )
     quality.value = preferred;
   $("toggleAnalysis").disabled = false;
-  if (!manualAnalysisMode) setAnalysisMode(video.hidden ? "fft" : "wave");
   showAnalysis(video.hidden);
   quality.disabled = false;
   load(0, true);
@@ -425,16 +424,11 @@ $("toggleAnalysis").onclick = () => {
   showAnalysis($("analysis").hidden);
   if (!$("analysis").hidden) analysis.resume();
 };
-let manualAnalysisMode;
-function setAnalysisMode(id) {
-  $("wave").classList.toggle("active", id === "wave");
-  $("fft").classList.toggle("active", id === "fft");
-  analysis.mode(id === "fft");
-}
 for (const id of ["fft", "wave"])
   $(id).onclick = () => {
-    manualAnalysisMode = id;
-    setAnalysisMode(id);
+    $("wave").classList.toggle("active", id === "wave");
+    $("fft").classList.toggle("active", id === "fft");
+    analysis.mode(id === "fft");
   };
 $("open").onclick = $("choose").onclick = async () => {
   try {

@@ -4,7 +4,7 @@ export function scope(media, canvas, label) {
   let audio,
     analyser,
     samples,
-    spectrum = false,
+    spectrum = true,
     frame;
   const dbMin = -96;
   function draw() {
