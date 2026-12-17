@@ -182,6 +182,7 @@ async function select(i) {
   $("hero").hidden = false;
   $("choose").hidden = i >= 0;
   $("hint").hidden = i >= 0;
+  $("hero").classList.remove("audio");
   $("artist").textContent = "M U S E P L A Y E R";
   document.querySelector("h1").textContent = filename() || "选择影音文件";
   update();
@@ -208,6 +209,7 @@ async function select(i) {
       (s) => s.codec_type === "video" && !s.disposition?.attached_pic,
     );
     $("hero").hidden = !video.hidden;
+    $("hero").classList.toggle("audio", video.hidden);
     const tags = info.format.tags || {};
     $("artist").textContent = tags.artist || tags.ARTIST || "A U D I O";
     document.querySelector("h1").textContent =
@@ -429,7 +431,7 @@ function setAnalysisMode(id) {
   $("fft").classList.toggle("active", id === "fft");
   analysis.mode(id === "fft");
 }
-for (const id of ["wave", "fft"])
+for (const id of ["fft", "wave"])
   $(id).onclick = () => {
     manualAnalysisMode = id;
     setAnalysisMode(id);

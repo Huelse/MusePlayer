@@ -172,6 +172,16 @@ time {
   color: #e0e4ff;
   font-weight: 600;
 }
+#hero.audio h1 {
+  margin: 0 0 8px;
+}
+#hero.audio #artist {
+  order: 1;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #hint {
   margin: 13px 0 0;
 }
@@ -420,7 +430,7 @@ dd {
   #hero {
     padding-bottom: 10px;
   }
-  #artist,
+  #hero:not(.audio) #artist,
   #hint {
     display: none;
   }
