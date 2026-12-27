@@ -86,6 +86,7 @@ button:hover {
   cursor: default;
 }
 #open,
+#quality,
 select {
   background: #222838;
   padding: 8px 13px;
@@ -93,11 +94,16 @@ select {
   font-size: 13px;
 }
 #quality {
-  appearance: none;
-  padding-right: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5' fill='none' stroke='%23e1e8f5' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-position: right 11px center;
-  background-repeat: no-repeat;
+  min-width: 6.5em;
+  gap: 9px;
+}
+#quality::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-top: 1.5px solid;
+  border-left: 1.5px solid;
+  transform: translateY(2px) rotate(45deg);
 }
 #open {
   margin-left: auto;
@@ -109,14 +115,6 @@ select {
 #quality:focus {
   background-color: #30384c;
 }
-#quality option {
-  color: #f4f7ff;
-  background-color: #222838;
-}
-#quality option:checked {
-  color: #0e111a;
-  background-color: var(--mint);
-}
 main {
   display: flex;
   position: relative;
@@ -124,6 +122,7 @@ main {
   min-height: 0;
 }
 #deck {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -131,11 +130,21 @@ main {
   background: #10141f;
 }
 #stage {
+  container-type: size;
   flex: 1;
   position: relative;
   min-height: 0;
   background: #000;
   overflow: hidden;
+}
+video.sideways {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: 100cqh;
+  height: 100cqw;
+  object-fit: contain;
 }
 video,
 #hero {
@@ -245,6 +254,11 @@ footer {
   margin-left: auto;
   font: 11px monospace;
 }
+#scale > span {
+  display: inline-block;
+  width: 6ch;
+  text-align: right;
+}
 canvas {
   width: 100%;
   height: clamp(50px, 10vh, 130px);
@@ -259,7 +273,7 @@ footer {
 time {
   font-variant-numeric: tabular-nums;
 }
-input {
+input[type="range"] {
   appearance: none;
   cursor: pointer;
   background: linear-gradient(
@@ -271,7 +285,7 @@ input {
   border-radius: 5px;
   margin: 10px 0;
 }
-input::-webkit-slider-thumb {
+input[type="range"]::-webkit-slider-thumb {
   appearance: none;
   width: 11px;
   height: 11px;
@@ -289,6 +303,82 @@ input::-webkit-slider-thumb {
 }
 #controls > div:last-child {
   justify-content: flex-end;
+}
+#qualityPicker,
+#videoSettings {
+  position: relative;
+}
+#videoSettings summary {
+  display: flex;
+  padding: 8px;
+  cursor: pointer;
+  border-radius: 9px;
+  color: #bac2d4;
+}
+#videoSettings summary::-webkit-details-marker {
+  display: none;
+}
+#videoSettings summary:hover,
+#videoSettings[open] summary {
+  background: #222838;
+  color: var(--mint);
+}
+#qualityOptions,
+#videoSettings > div {
+  position: absolute;
+  right: -66px;
+  bottom: calc(100% + 8px);
+  z-index: 3;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: #151a26;
+  border: 1px solid #30384c;
+  border-radius: 14px;
+  box-shadow: 0 8px 32px #0008;
+}
+#qualityOptions {
+  right: 0;
+  min-width: 100%;
+  padding: 6px;
+  gap: 2px;
+}
+#qualityOptions button {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+#qualityOptions [aria-pressed="true"] {
+  background: #76ebd215;
+  color: var(--mint);
+}
+#videoSettings label {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+#videoSettings select {
+  width: 124px;
+}
+#resetVideo {
+  color: var(--mint);
+  font-size: 13px;
+}
+@container (max-width: 440px) {
+  #controls:has(#videoSettings:not([hidden])) #qualityOptions,
+  #videoSettings > div {
+    /* Leave room for the separate playback row above the buttons. */
+    bottom: calc(100% + 46px);
+  }
+  #controls:has(#videoSettings:not([hidden])) {
+    grid-template-columns: auto 1fr;
+  }
+  #controls:has(#videoSettings:not([hidden])) > div:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-content: center;
+  }
 }
 #volumeControl {
   position: relative;
@@ -320,6 +410,7 @@ input::-webkit-slider-thumb {
   fill: currentColor;
 }
 aside {
+  container-type: inline-size;
   width: clamp(255px, 26vw, 360px);
   background: #151a26;
   border-left: 1px solid var(--line);
@@ -331,6 +422,23 @@ aside > div,
 dialog > div {
   justify-content: space-between;
   font-size: 16px;
+}
+aside label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  cursor: pointer;
+}
+#continuous {
+  margin: 0;
+  accent-color: var(--mint);
+  cursor: pointer;
+}
+@container (max-width: 275px) {
+  #open span {
+    display: none;
+  }
 }
 #folder {
   overflow-wrap: anywhere;
@@ -411,6 +519,7 @@ dd {
     width: 32px;
   }
   select,
+  #quality,
   #open {
     padding: 7px;
     font-size: 12px;

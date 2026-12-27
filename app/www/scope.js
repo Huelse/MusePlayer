@@ -1,12 +1,14 @@
 // Keep native playback connected until the browser allows Web Audio.
 export function scope(media, canvas, label) {
   const ctx = canvas.getContext("2d");
+  const peakValue = document.createElement("span");
   let audio,
     analyser,
     samples,
     spectrum = true,
     frame;
   const dbMin = -96;
+  const waveformSize = 2048;
   function draw() {
     cancelAnimationFrame(frame);
     const w = canvas.width,
@@ -50,10 +52,17 @@ export function scope(media, canvas, label) {
         : "20 Hz – 20 kHz · −96…0 dB";
     } else {
       analyser?.getFloatTimeDomainData(samples);
+      let peak = 0;
+      const waveform = samples?.subarray(-waveformSize);
+      if (waveform) {
+        for (const sample of waveform) peak = Math.max(peak, Math.abs(sample));
+      }
+      const db = peak ? (20 * Math.log10(peak)).toFixed(1).replace("-", "−") : "−∞";
+      peakValue.textContent = db;
       ctx.lineWidth = 1.5 * devicePixelRatio;
       ctx.beginPath();
       for (let i = 0; i <= w; i++) {
-        const sample = samples?.[Math.floor((i * 2047) / w)] || 0;
+        const sample = waveform?.[Math.floor((i * (waveformSize - 1)) / w)] || 0;
         ctx.lineTo(i, h * (0.5 - 0.48 * sample));
       }
       ctx.stroke();
@@ -95,7 +104,7 @@ export function scope(media, canvas, label) {
     },
     mode(value) {
       spectrum = value;
-      label.textContent = value ? "20 Hz – 20 kHz · −96…0 dB" : "实时振幅 · ±1";
+      if (!spectrum) label.replaceChildren("峰值 · ", peakValue, " dBFS");
       draw();
     },
   };
