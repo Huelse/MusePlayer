@@ -6,7 +6,11 @@ const video = document.querySelector("video");
 const times = document.querySelectorAll("time");
 const aside = document.querySelector("aside");
 const nav = document.querySelector("nav");
+const videoSettings = $("videoSettings");
 const quality = $("quality");
+const qualityPicker = $("qualityPicker");
+const qualityOptions = $("qualityOptions");
+const choices = Array.from(qualityOptions.querySelectorAll("button"));
 const seek = $("seek");
 const analysis = scope(video, document.querySelector("canvas"), $("scale"));
 const volume = $("volume");
@@ -14,6 +18,7 @@ const volumeTip = $("volumeTip");
 let volumeTipTimer;
 const preferences = {
   queue: innerWidth > 800,
+  continuous: true,
   videoQuality: "original",
   audioQuality: "original",
   volume: Number(volume.value),
@@ -37,6 +42,7 @@ function remember(key, value) {
 }
 const qualityKey = () => (video.hidden ? "audioQuality" : "videoQuality");
 const icons = {
+  settings: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z",
   levels: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
   folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z M3 10h18",
   info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5m0-9v.5",
@@ -160,6 +166,9 @@ async function select(i) {
   dialog.close();
   hideCompatibility();
   video.pause();
+  videoSettings.hidden = true;
+  videoSettings.open = false;
+  resetVideo();
   video.removeAttribute("src");
   video.load();
   metadata = null;
@@ -172,7 +181,7 @@ async function select(i) {
   showAnalysis(false);
   scrubbing = false;
   duration = offset = 0;
-  quality.value = "original";
+  setQuality("original");
   $("info").disabled = true;
   $("prev").disabled = i <= 0;
   $("next").disabled = i >= files.length - 1;
@@ -220,18 +229,15 @@ async function select(i) {
     $("hero").hidden = true;
     renderNotice(error.message + "，尝试直接播放");
   }
-  for (const option of quality.options)
+  videoSettings.hidden = video.hidden;
+  for (const option of choices)
     option.hidden =
       !!metadata &&
       option.value !== "original" &&
       video.hidden !== (option.value === "audio");
   const preferred = preferences[qualityKey()];
-  if (
-    Array.from(quality.options).some(
-      (option) => !option.hidden && option.value === preferred,
-    )
-  )
-    quality.value = preferred;
+  if (choices.some((option) => !option.hidden && option.value === preferred))
+    setQuality(preferred);
   $("toggleAnalysis").disabled = false;
   showAnalysis(video.hidden);
   quality.disabled = false;
@@ -259,7 +265,7 @@ function hideCompatibility() {
   $("compat").hidden = true;
 }
 $("compat").onclick = () => {
-  quality.value = video.videoHeight > 720 ? "1080" : "720";
+  setQuality(video.videoHeight > 720 ? "1080" : "720");
   load(position(), !video.paused);
 };
 // A source change resets browser frame counters, including a transcoded seek.
@@ -314,7 +320,7 @@ async function start() {
 video.onerror = () => {
   if (!video.hasAttribute("src")) return;
   if (quality.value === "original" && metadata) {
-    quality.value = video.hidden ? "audio" : "720";
+    setQuality(video.hidden ? "audio" : "720");
     load(position() || 0, true);
   } else notice("无法播放，请检查权限、编码器或切换播放质量");
 };
@@ -325,9 +331,12 @@ video.onplaying = () => {
 };
 video.onplay = () => icon($("play"), "pause", "暂停");
 video.onpause = () => icon($("play"), "play", "播放");
+const continuous = $("continuous");
+continuous.checked = preferences.continuous;
+continuous.onchange = () => remember("continuous", continuous.checked);
 video.onended = () => {
   notice();
-  if (index + 1 < files.length) select(index + 1);
+  if (preferences.continuous && index + 1 < files.length) select(index + 1);
 };
 function clock(seconds) {
   const t = Math.floor(seconds) || 0;
@@ -364,10 +373,72 @@ function seekTo(seconds) {
   else load(t, !video.paused);
   update();
 }
-quality.onchange = () => {
-  remember(qualityKey(), quality.value);
-  quality.blur();
-  load(position(), !video.paused || !!video.error);
+function applyVideoSettings() {
+  const angle = Number($("rotation").value);
+  const flip = $("flip").value;
+  video.classList.toggle("sideways", angle % 180 !== 0);
+  // Flip along the screen axes after rotating the picture.
+  const mirror = flip === "horizontal" ? "scaleX(-1)" :
+    flip === "vertical" ? "scaleY(-1)" : "";
+  video.style.transform = mirror || angle ? `${mirror} rotate(${angle}deg)` : "";
+  // Source changes (including transcoded seeks) restore defaultPlaybackRate.
+  video.defaultPlaybackRate = video.playbackRate = Number($("speed").value);
+}
+function resetVideo() {
+  $("flip").value = "none";
+  $("rotation").value = "0";
+  $("speed").value = "1";
+  applyVideoSettings();
+}
+videoSettings.onchange = applyVideoSettings;
+$("resetVideo").onclick = resetVideo;
+for (const event of ["pointerdown", "focusin"]) {
+  document.addEventListener(event, (e) => {
+    if (!videoSettings.contains(e.target)) videoSettings.open = false;
+    if (!qualityPicker.contains(e.target)) showQualityOptions(false);
+  });
+}
+function showQualityOptions(open) {
+  qualityOptions.hidden = !open;
+  quality.setAttribute("aria-expanded", String(open));
+}
+function setQuality(value) {
+  showQualityOptions(false);
+  quality.value = value;
+  for (const option of choices) {
+    const selected = option.value === value;
+    option.setAttribute("aria-pressed", String(selected));
+    if (selected) quality.textContent = option.textContent;
+  }
+}
+quality.onclick = () => showQualityOptions(qualityOptions.hidden);
+for (const option of choices) {
+  option.onclick = (event) => {
+    if (event.detail === 0) quality.focus();
+    else option.blur();
+    showQualityOptions(false);
+    if (option.value === quality.value) return;
+    setQuality(option.value);
+    remember(qualityKey(), quality.value);
+    load(position(), !video.paused || !!video.error);
+  };
+}
+qualityPicker.onkeydown = (event) => {
+  if (event.key === "Escape" && !qualityOptions.hidden) {
+    event.preventDefault();
+    showQualityOptions(false);
+    quality.focus();
+  } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    event.preventDefault();
+    const visible = choices.filter((option) => !option.hidden);
+    const step = event.key === "ArrowUp" ? -1 : 1;
+    const current = visible.indexOf(event.target);
+    showQualityOptions(true);
+    const next = current < 0
+      ? visible.find((option) => option.value === quality.value)
+      : visible[(current + step + visible.length) % visible.length];
+    next.focus();
+  }
 };
 $("prev").onclick = () => select(index - 1);
 $("next").onclick = () => select(index + 1);
@@ -444,7 +515,7 @@ function refreshDiagnostics() {
   $("playMode").textContent =
     quality.value === "original"
       ? "原画直放"
-      : quality.selectedOptions[0].text + " 转码";
+      : quality.textContent + " 转码";
   const stats = video.getVideoPlaybackQuality?.();
   const total = stats?.totalVideoFrames;
   const dropped = stats?.droppedVideoFrames;
@@ -521,11 +592,18 @@ window.addEventListener("keydown", (event) => {
   )
     return;
   const key = event.key;
+  if (event.target === continuous && key === " ") return;
+  if (videoSettings.open && key === "Escape") {
+    videoSettings.open = false;
+    videoSettings.querySelector("summary").focus();
+    return;
+  }
+  if (videoSettings.contains(event.target) && key !== "Escape") return;
   if (key === "Escape") {
     if (!document.fullscreenElement && !event.repeat) closePlayer();
     return;
   }
-  if (event.target === quality && quality.matches(":focus-visible")) return;
+  if (qualityPicker.contains(event.target) && key === " ") return;
   if (key === " " && index >= 0) {
     event.preventDefault();
     if (event.repeat) return;
