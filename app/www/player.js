@@ -2,6 +2,9 @@ import { authorize, authorizeDirectory, picker } from "./picker.js";
 import { scope } from "./scope.js";
 
 const $ = (id) => document.getElementById(id);
+const requested = new URLSearchParams(location.search).get("path");
+const resume = requested ? undefined : new URLSearchParams(location.hash.slice(1));
+const isPopout = resume?.has("path") || resume?.get("popup") === "1";
 const video = document.querySelector("video");
 const times = document.querySelectorAll("time");
 const aside = document.querySelector("aside");
@@ -175,12 +178,12 @@ async function browse(directory, name, resume, cached) {
   } catch (error) {
     if (token === revision) notice(error.message);
   } finally {
-    if (token === revision) $("popout").disabled = false;
+    if (token === revision) $("popout").disabled = isPopout;
   }
 }
 async function select(i, resume, cachedInfo) {
   const token = ++revision;
-  $("popout").disabled = i >= 0;
+  $("popout").disabled = isPopout || i >= 0;
   notice();
   dialog.close();
   hideCompatibility();
@@ -261,7 +264,7 @@ async function select(i, resume, cachedInfo) {
   $("toggleAnalysis").disabled = false;
   showAnalysis(video.hidden);
   quality.disabled = false;
-  $("popout").disabled = false;
+  $("popout").disabled = isPopout;
   if (resume && !video.hidden) {
     for (const id of ["flip", "rotation", "speed"]) {
       const value = resume.get(id);
@@ -551,7 +554,7 @@ $("popout").onclick = () => {
       rotation: $("rotation").value,
       speed: $("speed").value,
     });
-  }
+  } else url.hash = "popup=1";
   const popup = window.open(
     url,
     "_blank",
@@ -731,9 +734,7 @@ picker.then((sdk) => {
 });
 renderQueue(preferences.queue);
 select(-1);
-const requested = new URLSearchParams(location.search).get("path");
-const resume = requested ? undefined : new URLSearchParams(location.hash.slice(1));
-const initial = requested || resume.get("path");
+const initial = requested || resume?.get("path");
 if (initial)
   browse(
     initial.slice(0, initial.lastIndexOf("/")),
