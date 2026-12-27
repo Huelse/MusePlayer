@@ -209,6 +209,7 @@ time {
 #play:hover {
   filter: brightness(1.12);
 }
+#enableSound,
 #compat,
 #notice {
   position: absolute;
@@ -219,6 +220,11 @@ time {
   text-align: center;
   width: max-content;
   max-width: 95%;
+}
+#enableSound {
+  top: 16px;
+  transform: translateX(-50%);
+  color: var(--mint);
 }
 #notice {
   top: 50%;

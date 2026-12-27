@@ -42,6 +42,7 @@ function remember(key, value) {
 }
 const qualityKey = () => (video.hidden ? "audioQuality" : "videoQuality");
 const icons = {
+  popout: "M8 6q0-2 2-2h10q2 0 2 2v7q0 2-2 2H10q-2 0-2-2ZM5 9H4q-2 0-2 2v7q0 2 2 2h10q2 0 2-2",
   settings: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z",
   levels: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
   folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z M3 10h18",
@@ -80,6 +81,17 @@ const filename = () => files[index];
 const path = () => folder + "/" + filename();
 const position = () => offset + video.currentTime;
 const endpoint = (route, args) => route + "?" + new URLSearchParams(args);
+const handoffKey = "MusePlayer.handoff";
+function takeHandoff(path) {
+  try {
+    const data = sessionStorage.getItem(handoffKey);
+    sessionStorage.removeItem(handoffKey);
+    const cached = JSON.parse(data);
+    if (cached?.path === path && Array.isArray(cached.files)) return cached;
+  } catch {
+    // Storage may be unavailable in an embedded browser.
+  }
+}
 let loadingTimer;
 function notice(text = "") {
   clearTimeout(loadingTimer);
@@ -121,13 +133,14 @@ function renderQueue(show) {
   $("queue").setAttribute("aria-expanded", String(show));
   nav.querySelector(".active")?.scrollIntoView({ block: "nearest" });
 }
-async function browse(directory, name) {
+async function browse(directory, name, resume, cached) {
   const token = ++revision;
+  $("popout").disabled = true;
   notice("读取目录…");
   try {
     let names;
     try {
-      names = await request("list", directory);
+      names = cached?.files ?? await request("list", directory);
     } catch (error) {
       if (token !== revision || error.directory !== directory) throw error;
       notice("等待目录授权…");
@@ -141,7 +154,9 @@ async function browse(directory, name) {
     }
     if (token !== revision) return;
     folder = directory;
-    files = names.sort(new Intl.Collator("zh-CN", { numeric: true }).compare);
+    files = cached
+      ? names
+      : names.sort(new Intl.Collator("zh-CN", { numeric: true }).compare);
     $("folder").textContent = folder + " · " + files.length + " 项";
     nav.replaceChildren(
       ...files.map((file, i) => {
@@ -155,17 +170,22 @@ async function browse(directory, name) {
       }),
     );
 
-    select(name ? files.indexOf(name) : files.length ? 0 : -1);
+    const selected = name ? files.indexOf(name) : files.length ? 0 : -1;
+    select(selected, resume, cached?.metadata);
   } catch (error) {
     if (token === revision) notice(error.message);
+  } finally {
+    if (token === revision) $("popout").disabled = false;
   }
 }
-async function select(i) {
+async function select(i, resume, cachedInfo) {
   const token = ++revision;
+  $("popout").disabled = i >= 0;
   notice();
   dialog.close();
   hideCompatibility();
   video.pause();
+  applyVolume();
   videoSettings.hidden = true;
   videoSettings.open = false;
   resetVideo();
@@ -209,7 +229,7 @@ async function select(i) {
 
   beginLoading();
   try {
-    const info = await request("info", path());
+    const info = cachedInfo ?? await request("info", path());
     if (token !== revision) return;
     metadata = info;
     $("info").disabled = false;
@@ -235,13 +255,24 @@ async function select(i) {
       !!metadata &&
       option.value !== "original" &&
       video.hidden !== (option.value === "audio");
-  const preferred = preferences[qualityKey()];
+  const preferred = resume?.get("quality") || preferences[qualityKey()];
   if (choices.some((option) => !option.hidden && option.value === preferred))
     setQuality(preferred);
   $("toggleAnalysis").disabled = false;
   showAnalysis(video.hidden);
   quality.disabled = false;
-  load(0, true);
+  $("popout").disabled = false;
+  if (resume && !video.hidden) {
+    for (const id of ["flip", "rotation", "speed"]) {
+      const value = resume.get(id);
+      if (Array.from($(id).options).some((option) => option.value === value))
+        $(id).value = value;
+    }
+    applyVideoSettings();
+  }
+  const time = Number(resume?.get("time"));
+  const canResume = time > 0 && time <= 1e8 && (!duration || time < duration);
+  load(canResume ? time : 0, true, !!resume);
 }
 let compatTimer;
 function bufferedAhead() {
@@ -290,7 +321,7 @@ video.addEventListener("pause", () => {
   playing = false;
   finishReadyLoad();
 });
-function load(t, play) {
+function load(t, play, fromPopup = false) {
   beginLoading();
   hideCompatibility();
   waits = 0;
@@ -308,13 +339,36 @@ function load(t, play) {
     if (original && t) video.currentTime = t;
     update();
   };
-  if (play) start();
+  if (play) start(fromPopup);
 }
-async function start() {
+async function start(fromPopup = false) {
+  const token = revision;
   try {
     await video.play();
   } catch (error) {
-    if (error.name === "NotAllowedError") notice("点击播放继续");
+    if (error.name !== "NotAllowedError" || token !== revision) return;
+    if (fromPopup && !video.hidden && !video.muted) {
+      // A temporary autoplay mute must not change the user's saved volume.
+      video.muted = true;
+      try {
+        await video.play();
+        if (token === revision && video.muted && !preferences.muted) {
+          $("enableSound").textContent = "点击开启声音";
+          icon($("enableSound"), "sound");
+          $("enableSound").hidden = false;
+          icon($("mute"), "mute", "取消静音");
+        }
+        return;
+      } catch (retryError) {
+        if (token !== revision) return;
+        applyVolume();
+        if (retryError.name !== "NotAllowedError") return;
+      }
+    }
+    notice();
+    $("enableSound").textContent = "点击播放";
+    icon($("enableSound"), "play");
+    $("enableSound").hidden = false;
   }
 }
 video.onerror = () => {
@@ -326,6 +380,7 @@ video.onerror = () => {
 };
 video.onplaying = () => {
   playing = true;
+  if (!video.muted || preferences.muted) $("enableSound").hidden = true;
   notice();
   if (!$("analysis").hidden) analysis.activate();
 };
@@ -369,7 +424,8 @@ function seekTo(seconds) {
   // A transcoder cannot start at EOF. Keep the final frame reachable.
   const limit = quality.value === "original" ? duration : duration - 0.1;
   const t = Math.max(0, Math.min(seconds, limit));
-  if (quality.value === "original") video.currentTime = t;
+  if (!video.hasAttribute("src")) offset = t;
+  else if (quality.value === "original") video.currentTime = t;
   else load(t, !video.paused);
   update();
 }
@@ -444,12 +500,15 @@ $("prev").onclick = () => select(index - 1);
 $("next").onclick = () => select(index + 1);
 $("play").onclick = () => {
   if (index < 0) return $("open").click();
+  if (quality.disabled) return;
+  if (!video.hasAttribute("src")) return load(offset, true);
   if (video.ended && offset) return load(0, true);
   if (video.paused) start();
   else video.pause();
 };
 video.onclick = $("play").onclick;
 function applyVolume() {
+  $("enableSound").hidden = true;
   video.volume = volume.valueAsNumber / 100;
   video.muted = preferences.muted;
   fill(volume);
@@ -474,6 +533,49 @@ volume.oninput = () => {
 $("mute").onclick = () => {
   remember("muted", !video.muted);
   applyVolume();
+};
+$("enableSound").onclick = () => {
+  applyVolume();
+  if (video.paused) start();
+};
+$("popout").onclick = () => {
+  const url = new URL(document.baseURI);
+  const time = video.ended ? 0 : position();
+  if (filename()) {
+    // Keep the file path and playback state out of the page request.
+    url.hash = new URLSearchParams({
+      path: path(),
+      time,
+      quality: quality.value,
+      flip: $("flip").value,
+      rotation: $("rotation").value,
+      speed: $("speed").value,
+    });
+  }
+  const popup = window.open(
+    url,
+    "_blank",
+    "popup=yes,width=1100,height=720,resizable=yes",
+  );
+  if (!popup) return notice("请允许浏览器弹出播放窗口");
+  popup.opener = null;
+  if (!filename()) return;
+  try {
+    popup.sessionStorage.setItem(
+      handoffKey,
+      JSON.stringify({ path: path(), files, metadata }),
+    );
+  } catch {
+    // The popup can still load the file from its URL.
+  }
+  video.pause();
+  applyVolume();
+  hideCompatibility();
+  video.removeAttribute("src");
+  video.load();
+  offset = time;
+  update();
+  notice("已在独立窗口播放，点击播放可在此继续");
 };
 $("full").onclick = async () => {
   try {
@@ -592,7 +694,11 @@ window.addEventListener("keydown", (event) => {
   )
     return;
   const key = event.key;
-  if (event.target === continuous && key === " ") return;
+  if (
+    key === " " &&
+    [continuous, $("enableSound"), $("popout")].includes(event.target)
+  )
+    return;
   if (videoSettings.open && key === "Escape") {
     videoSettings.open = false;
     videoSettings.querySelector("summary").focus();
@@ -625,6 +731,13 @@ picker.then((sdk) => {
 });
 renderQueue(preferences.queue);
 select(-1);
-const initial = new URLSearchParams(location.search).get("path");
+const requested = new URLSearchParams(location.search).get("path");
+const resume = requested ? undefined : new URLSearchParams(location.hash.slice(1));
+const initial = requested || resume.get("path");
 if (initial)
-  browse(initial.slice(0, initial.lastIndexOf("/")), initial.split("/").pop());
+  browse(
+    initial.slice(0, initial.lastIndexOf("/")),
+    initial.split("/").pop(),
+    resume,
+    resume && takeHandoff(initial),
+  );
