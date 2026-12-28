@@ -98,12 +98,15 @@ select {
   padding-inline: 9px;
   gap: 7px;
 }
-#quality::after {
+#quality::after,
+#videoSettings label::after {
   content: "";
   width: 6px;
   height: 6px;
   border-top: 1.5px solid;
   border-left: 1.5px solid;
+}
+#quality::after {
   transform: translateY(2px) rotate(45deg);
 }
 #open {
@@ -367,14 +370,24 @@ input[type="range"]::-webkit-slider-thumb {
   color: #aab5ca;
 }
 #videoSettings label {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 18px;
   white-space: nowrap;
   font-size: 13px;
 }
+#videoSettings label::after {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-70%) rotate(225deg);
+  pointer-events: none;
+}
 #videoSettings select {
   width: 124px;
+  appearance: none;
+  padding-right: 32px;
 }
 #resetVideo {
   color: var(--mint);
