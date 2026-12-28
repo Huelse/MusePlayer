@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import re
@@ -5,7 +6,9 @@ import select
 import shutil
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
+from pathlib import Path
 
 # Exclude playlist / concat demuxers, which can open additional paths.
 FORMATS = ('mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpegts,mpeg,asf,rm,ogg,mxf,'
@@ -18,7 +21,7 @@ ENV = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH', 'LANG') if ke
 
 
 def source(tool, fd, *options):
-    binary = shutil.which(tool) or shutil.which(tool, path='/usr/trim/bin:/usr/local/bin:/usr/bin')
+    binary = shutil.which(tool) or shutil.which(tool, path='/usr/trim/bin:/usr/local/bin:/usr/bin:/usr/trim/lib/mediasrv')
     if not binary:
         raise RuntimeError(f'系统未安装 {tool}')
     return [binary, '-v', 'error', *options, '-protocol_whitelist', 'file',
@@ -46,36 +49,209 @@ def probe(fd):
     return info
 
 
-def transcode(fd, quality, start, client):
+def render_nodes():
+    return sorted(glob.glob('/dev/dri/renderD[0-9]*'))
+
+
+def unavailable_reason():
+    nodes = render_nodes()
+    if nodes:
+        return f'{os.path.basename(nodes[0])} 无读写权限'
+    if os.path.isdir('/dev/dri') and not os.access('/dev/dri', os.R_OK | os.X_OK):
+        return '/dev/dri 无访问权限'
+    return '未找到 GPU 设备节点'
+
+
+def rockchip_node():
+    for path in ('/dev/mpp_service', '/dev/mpp-service', '/dev/vpu_service', '/dev/vpu-service'):
+        if os.path.exists(path):
+            return path
+    try:
+        if b'rockchip,rk' in Path('/proc/device-tree/compatible').read_bytes():
+            return ''
+    except OSError:
+        pass
+    return None
+
+
+def rkmpp_binary(default):
+    # fnOS may ship a different FFmpeg build from the first one on PATH.
+    candidates = [default, '/usr/trim/lib/mediasrv/ffmpeg', '/usr/trim/bin/ffmpeg',
+                  '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']
+    for binary in dict.fromkeys(candidates):
+        if not os.access(binary, os.X_OK):
+            continue
+        try:
+            result = subprocess.run([binary, '-hide_banner', '-encoders'], env=ENV,
+                                    capture_output=True, timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if not result.returncode and b'h264_rkmpp' in result.stdout.split():
+            return binary
+    return None
+
+
+def devices():
+    # Recheck on each new stream so permission and driver changes take effect.
+    node = rockchip_node()
+    if node is not None:
+        # The Mali render node on these boards does not provide VAAPI.
+        yield 'rkmpp', node
+        return
+    for path in render_nodes():
+        if os.access(path, os.R_OK | os.W_OK):
+            yield 'vaapi', path
+    if os.path.exists('/dev/nvidiactl'):
+        yield 'cuda', '0'
+
+
+def video_commands(fd, quality, start, cpu, software_only=False):
+    rate = VIDEO_RATES[quality]
+    height = f'trunc(min(ih\\,{quality})/2)*2'
+    common = ['-map', '0:V:0', '-map', '0:a:0?']
+    limits = ['-maxrate', rate, '-bufsize', rate, '-force_key_frames', 'expr:gte(t,n_forced*2)']
+    if quality == '1080':
+        limits += ['-profile:v', 'main', '-bf', '0', '-refs', '1']
+    options = ['-nostdin', '-ss', str(start), '-threads', '2']
+    software = source('ffmpeg', fd, *options) + common
+    scale = f'scale=-2:{height}'
+    candidates = () if cpu or software_only else devices()
+    attempted = False
+    reason = ''
+    for backend, device in candidates:
+        attempted = True
+        accelerator = (backend, device)
+        if backend == 'rkmpp':
+            if not device:
+                reason = '未找到 RKMPP 设备节点'
+                continue
+            if not os.access(device, os.R_OK | os.W_OK):
+                reason = f'{os.path.basename(device)} 无读写权限'
+                continue
+            binary = rkmpp_binary(software[0])
+            if not binary:
+                reason = '未检测到 h264_rkmpp 编码器'
+                continue
+            reason = 'RKMPP 启动失败'
+            encode = ['-c:v', 'h264_rkmpp', '-b:v', rate] + limits
+            decode = ['-hwaccel', 'rkmpp', '-hwaccel_output_format', 'drm_prime']
+            hardware = [binary, *decode, *software[1:]]
+            resize = f'scale_rkrga=w=trunc(iw*oh/ih/2)*2:h={height}:format=nv12'
+            yield accelerator, 'RKMPP · 硬解 + RGA 缩放 + 硬编', hardware + ['-vf', resize] + encode
+            # Keep the VPU encoder even without RGA or a compatible decoder.
+            filters = ['-vf', scale + ',format=nv12']
+            download = ['-vf', 'hwdownload,format=nv12,' + scale + ',format=nv12']
+            yield accelerator, 'RKMPP · 硬解 + CPU 缩放 + 硬编', hardware + download + encode
+            yield accelerator, 'RKMPP · CPU 解码 + 硬编', [binary, *software[1:]] + filters + encode
+            continue
+        vaapi = backend == 'vaapi'
+        encoder = 'h264_vaapi' if vaapi else 'h264_nvenc'
+        name = 'VAAPI · ' + os.path.basename(device) if vaapi else 'NVIDIA NVENC'
+        encode = ['-c:v', encoder, '-b:v', rate] + limits
+        if backend == 'cuda':
+            encode += ['-gpu', device]
+        # Require hardware frames here. A decoder falling back to software must
+        # use the explicit upload path below so diagnostics stay accurate.
+        decode = ['-hwaccel', backend, '-hwaccel_device', device,
+                  '-hwaccel_output_format', backend]
+        hardware = source('ffmpeg', fd, *options, *decode) + common
+        resize = f'scale_{backend}=w=-2:h={height}:format=nv12'
+        yield accelerator, name + ' · 硬解 + 硬编', hardware + ['-vf', resize] + encode
+        upload = software
+        filters = scale + ',format=nv12'
+        if vaapi:
+            upload = source('ffmpeg', fd, '-vaapi_device', device, *options) + common
+            filters += ',hwupload'
+        yield accelerator, name + ' · CPU 解码 + 硬编', upload + ['-vf', filters] + encode
+    encode = ['-vf', scale, '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+              '-threads', '2', '-preset', 'veryfast', '-crf', '22']
+    name = 'CPU · libx264'
+    if software_only:
+        name += '（手动软解）'
+    elif reason:
+        name += f'（自动回退 · {reason}）'
+    elif attempted or cpu:
+        name += '（自动回退）'
+    else:
+        name += f'（{unavailable_reason()}）'
+    yield None, name, software + encode + limits
+
+
+def transcode(fd, quality, start, client, report=None, cpu=False, software=False):
     if (quality != 'audio' and quality not in VIDEO_RATES) or not 0 <= start <= 1e8:
         raise ValueError('无效的转码参数')
-    cmd = source('ffmpeg', fd, '-nostdin', '-ss', str(start), '-threads', '2')
     if quality == 'audio':
-        cmd += ['-map', '0:a:0']
+        audio = source('ffmpeg', fd, '-nostdin', '-ss', str(start), '-threads', '2')
+        commands = [(None, 'AAC', audio + ['-map', '0:a:0'])]
     else:
-        rate = VIDEO_RATES[quality]
-        cmd += ['-map', '0:V:0', '-map', '0:a:0?', '-vf',
-                f"scale=-2:trunc(min(ih\\,{quality})/2)*2", '-pix_fmt', 'yuv420p',
-                '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '22',
-                '-maxrate', rate, '-bufsize', rate, '-force_key_frames', 'expr:gte(t,n_forced*2)']
-        if quality == '1080':
-            # Avoid B-frame reordering and limit reference frames in compatibility mode.
-            cmd += ['-profile:v', 'main', '-bf', '0', '-refs', '1']
-    cmd += ['-c:a', 'aac', '-ac', '2', '-b:a', '128k', '-map_metadata', '-1',
-            '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
-            '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1']
-    with worker(), subprocess.Popen(cmd, env=ENV, pass_fds=(fd,), stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL) as proc:
+        commands = video_commands(fd, quality, start, cpu, software)
+    output = ['-c:a', 'aac', '-ac', '2', '-b:a', '128k', '-map_metadata', '-1',
+              '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
+              '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1']
+    with worker():
+        deadline = time.monotonic() + 10
+        for accelerator, name, cmd in commands:
+            if accelerator and time.monotonic() >= deadline:
+                continue
+            startup_deadline = min(deadline, time.monotonic() + 5) if accelerator else None
+            retry = yield from run_encoder(cmd + output, fd, client, startup_deadline, name, report, accelerator)
+            if not retry:
+                return
+
+
+def has_media(data):
+    # Skip complete top-level MP4 boxes. An empty moov alone does not mean
+    # the hardware encoder has successfully produced any media.
+    pos = 0
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], 'big')
+        if size < 8:
+            return False
+        if data[pos + 4:pos + 8] == b'mdat':
+            return size > 8 and len(data) > pos + 8
+        pos += size
+    return False
+
+
+def run_encoder(cmd, fd, client, deadline, name, report, accelerator):
+    pending = bytearray()
+    started = False
+    try:
+        proc = subprocess.Popen(cmd, env=ENV, pass_fds=(fd,), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+    except OSError:
+        # An optional vendor binary may disappear after capability detection.
+        if accelerator:
+            return True
+        raise
+    with proc:
         try:
             while not STOP.is_set():
+                if deadline and not started and time.monotonic() >= deadline:
+                    return True
                 ready, _, _ = select.select([proc.stdout, client], [], [], 1)
                 if client in ready:
-                    break
-                if proc.stdout in ready:
-                    chunk = proc.stdout.read1(65536)
-                    if not chunk:
-                        break
-                    yield chunk
+                    return False
+                if proc.stdout not in ready:
+                    continue
+                chunk = proc.stdout.read1(65536)
+                if not chunk:
+                    if started and deadline and proc.wait() and report:
+                        report(name, True, accelerator)
+                    return not started
+                if not started:
+                    if deadline:
+                        pending.extend(chunk)
+                        if len(pending) > 2 ** 20:
+                            return True
+                        if not has_media(pending):
+                            continue
+                        chunk = bytes(pending)
+                        pending.clear()
+                    started = True
+                    if report:
+                        report(name, False, accelerator)
+                yield chunk
         finally:
             if proc.poll() is None:
                 proc.kill()
