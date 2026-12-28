@@ -23,6 +23,7 @@ const preferences = {
   queue: innerWidth > 800,
   continuous: true,
   videoQuality: "original",
+  decoder: "hardware",
   audioQuality: "original",
   volume: Number(volume.value),
   muted: false,
@@ -182,6 +183,7 @@ async function browse(directory, name, resume, cached) {
   }
 }
 async function select(i, resume, cachedInfo) {
+  streamId = "";
   const token = ++revision;
   $("popout").disabled = isPopout || i >= 0;
   notice();
@@ -266,7 +268,7 @@ async function select(i, resume, cachedInfo) {
   quality.disabled = false;
   $("popout").disabled = isPopout;
   if (resume && !video.hidden) {
-    for (const id of ["flip", "rotation", "speed"]) {
+    for (const id of ["flip", "rotation", "speed", "decoder"]) {
       const value = resume.get(id);
       if (Array.from($(id).options).some((option) => option.value === value))
         $(id).value = value;
@@ -324,20 +326,57 @@ video.addEventListener("pause", () => {
   playing = false;
   finishReadyLoad();
 });
-function load(t, play, fromPopup = false) {
+let streamId = "";
+let acceleration = "";
+let deviceName = "";
+async function streamStatus(id) {
+  try {
+    const response = await fetch(endpoint("status", { stream: id }), {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.ok) return await response.json();
+  } catch {
+    // Diagnostics must never interrupt playback.
+  }
+  return {};
+}
+async function recoverStream() {
+  const id = streamId;
+  if (!id) return false;
+  const { failed } = await streamStatus(id);
+  if (id !== streamId) return true;
+  if (!failed) return false;
+  load(position() || offset, true, false, true);
+  return true;
+}
+function load(t, play, fromPopup = false, cpu = false) {
   beginLoading();
   hideCompatibility();
   waits = 0;
   playing = false;
   const original = quality.value === "original";
+  $("decoderHint").hidden = !original;
+  streamId = original || video.hidden
+    ? ""
+    : crypto.getRandomValues(new Uint32Array(4)).join("-");
+  deviceName = "";
+  acceleration = original ? "原画直放 · 浏览器解码" : "等待转码";
   offset = original ? 0 : t;
   video.preload = play ? "metadata" : "auto";
   video.src = endpoint("play", {
     path: path(),
     quality: quality.value,
     start: offset,
+    ...(streamId && { stream: streamId, decoder: decoder.value }),
+    ...(cpu && { cpu: 1 }),
   });
   video.onloadedmetadata = () => {
+    const id = streamId;
+    if (id) streamStatus(id).then(({ mode, device }) => {
+      if (id !== streamId) return;
+      acceleration = mode || "状态不可用";
+      deviceName = device || "";
+    });
     if (original && Number.isFinite(video.duration)) duration = video.duration;
     if (original && t) video.currentTime = t;
     update();
@@ -374,12 +413,15 @@ async function start(fromPopup = false) {
     $("enableSound").hidden = false;
   }
 }
-video.onerror = () => {
+video.onerror = async () => {
   if (!video.hasAttribute("src")) return;
   if (quality.value === "original" && metadata) {
     setQuality(video.hidden ? "audio" : "720");
     load(position() || 0, true);
-  } else notice("无法播放，请检查权限、编码器或切换播放质量");
+  } else if (!(await recoverStream())) {
+    acceleration = "播放失败";
+    notice("无法播放，请检查权限、编码器或切换播放质量");
+  }
 };
 video.onplaying = () => {
   playing = true;
@@ -392,7 +434,8 @@ video.onpause = () => icon($("play"), "play", "播放");
 const continuous = $("continuous");
 continuous.checked = preferences.continuous;
 continuous.onchange = () => remember("continuous", continuous.checked);
-video.onended = () => {
+video.onended = async () => {
+  if (streamId && (await recoverStream())) return;
   notice();
   if (preferences.continuous && index + 1 < files.length) select(index + 1);
 };
@@ -449,8 +492,21 @@ function resetVideo() {
   $("speed").value = "1";
   applyVideoSettings();
 }
+const decoder = $("decoder");
+decoder.value = preferences.decoder === "software" ? "software" : "hardware";
+function changeDecoder() {
+  remember("decoder", decoder.value);
+  if (streamId) load(video.ended ? 0 : position(), !video.paused || !!video.error);
+}
+decoder.onchange = changeDecoder;
 videoSettings.onchange = applyVideoSettings;
-$("resetVideo").onclick = resetVideo;
+$("resetVideo").onclick = () => {
+  resetVideo();
+  if (decoder.value !== "hardware") {
+    decoder.value = "hardware";
+    changeDecoder();
+  }
+};
 for (const event of ["pointerdown", "focusin"]) {
   document.addEventListener(event, (e) => {
     if (!videoSettings.contains(e.target)) videoSettings.open = false;
@@ -550,6 +606,7 @@ $("popout").onclick = () => {
       path: path(),
       time,
       quality: quality.value,
+      decoder: decoder.value,
       flip: $("flip").value,
       rotation: $("rotation").value,
       speed: $("speed").value,
@@ -617,6 +674,9 @@ $("open").onclick = $("choose").onclick = async () => {
 const dialog = document.querySelector("dialog");
 let diagnosticsTimer;
 function refreshDiagnostics() {
+  $("acceleration").textContent = acceleration;
+  $("deviceLabel").hidden = $("deviceName").hidden = !deviceName;
+  $("deviceName").textContent = deviceName;
   $("playMode").textContent =
     quality.value === "original"
       ? "原画直放"

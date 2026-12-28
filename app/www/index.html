@@ -96,6 +96,13 @@
               <details id="videoSettings" hidden>
                 <summary data-icon="settings" title="视频设置" aria-label="视频设置"></summary>
                 <div>
+                  <label>转码解码
+                    <select id="decoder" title="仅影响服务端视频转码，原画由浏览器解码">
+                      <option value="hardware">硬解优先</option>
+                      <option value="software">软解（CPU）</option>
+                    </select>
+                  </label>
+                  <small id="decoderHint">原画由浏览器解码，转码时生效</small>
                   <label>画面翻转
                     <select id="flip">
                       <option value="none">不翻转</option>
@@ -168,6 +175,10 @@
           <dl>
             <dt>播放方式</dt>
             <dd id="playMode"></dd>
+            <dt>服务端加速</dt>
+            <dd id="acceleration"></dd>
+            <dt id="deviceLabel" hidden>加速设备</dt>
+            <dd id="deviceName" hidden></dd>
             <dt>实际分辨率</dt>
             <dd id="resolution"></dd>
             <dt>掉帧 / 总帧数</dt>

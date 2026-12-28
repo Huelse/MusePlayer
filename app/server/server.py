@@ -3,17 +3,33 @@ import mimetypes
 import os
 import signal
 import socket
+import threading
+from collections import OrderedDict
 from contextlib import closing, suppress
 from weakref import WeakSet
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingUnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
+import gpu
 import media
 from access import APP, ENTRY, GrantRequired, authorize, opened, playlist
 
 STATIC = {'index.html', 'player.js', 'style.css', 'scope.js', 'picker.js',
           'vendor/trim-web-app.js', 'auth-callback.html', 'cover.svg', 'icon.svg'}
+
+# A video element cannot read response headers. Retain recent results after
+# FFmpeg exits because the browser can still be playing buffered fragments.
+STREAMS = OrderedDict()
+STREAM_LOCK = threading.Lock()
+
+
+def record_stream(key, mode, failed, accelerator=None):
+    with STREAM_LOCK:
+        STREAMS[key] = (mode, failed, accelerator)
+        STREAMS.move_to_end(key)
+        if len(STREAMS) > 512:
+            STREAMS.popitem(last=False)
 
 
 class PlayerServer(ThreadingUnixStreamServer):
@@ -86,12 +102,26 @@ class Handler(BaseHTTPRequestHandler):
         route = url.path.removeprefix(ENTRY['gatewayPrefix']).lstrip('/') or 'index.html'
         if route in STATIC:
             return self.reply((APP / 'www' / route).read_bytes(), mime=mimetypes.guess_type(route)[0])
-        if route not in ('list', 'info', 'play'):
+        if route not in ('list', 'info', 'play', 'status'):
             return self.reply({}, 404)
         uid = self.headers.get('X-Trim-Userid', '')
         if not uid.isdecimal() or len(uid) > 18 or self.headers.get('Sec-Fetch-Site') == 'cross-site':
             raise PermissionError('请从飞牛桌面打开')
         args = parse_qs(url.query, max_num_fields=8)
+        stream_id = args.get('stream', [''])[0]
+        if len(stream_id) > 64:
+            raise ValueError('无效的播放标识')
+        key = (uid, stream_id)
+        if route == 'status':
+            with STREAM_LOCK:
+                status = STREAMS.get(key)
+            if not status:
+                return self.reply({})
+            mode, failed, accelerator = status
+            data = dict(mode=mode, failed=failed)
+            if accelerator:
+                data['device'] = gpu.accelerator_name(*accelerator)
+            return self.reply(data)
         path = args.get('path', [''])[0]
         authorize(int(uid), path, route == 'list')
         if route == 'list':
@@ -106,7 +136,13 @@ class Handler(BaseHTTPRequestHandler):
             mime = 'audio/mp4' if quality == 'audio' else 'video/mp4'
             if self.command == 'HEAD':
                 return self.headers_for(200, mime)
-            with closing(media.transcode(fd, quality, start, self.connection)) as stream:
+            def report(mode, failed, accelerator):
+                if stream_id:
+                    record_stream(key, mode, failed, accelerator)
+
+            cpu = args.get('cpu') == ['1']
+            software = args.get('decoder') == ['software']
+            with closing(media.transcode(fd, quality, start, self.connection, report, cpu, software)) as stream:
                 first = next(stream, None)
                 if not first:
                     raise ValueError('转码失败，请检查系统编码器')
