@@ -199,7 +199,7 @@ async function select(i, resume, cachedInfo) {
   metadata = null;
   index = i;
   const name = filename() || "";
-  $("filename").textContent = name;
+  $("filename").value = name;
   $("filename").title = name;
   document.title = name || "MusePlayer";
   $("toggleAnalysis").disabled = true;
