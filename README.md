@@ -87,6 +87,8 @@ npm run check-sdk
 
 选择硬解优先时，Rockchip 设备使用下述 RKMPP 路径。其他设备依次检查可读写的 VAAPI 渲染节点（常见于 Intel 和 AMD）和 NVIDIA 默认设备。每个设备先尝试硬件解码、缩放和 H.264 编码，再尝试 CPU 解码与缩放、GPU 编码。状态以实际输出媒体数据的编码器为准。单次硬件启动等待上限约 5 秒，总计约 10 秒。没有可用设备或硬件启动失败时使用 CPU 的 libx264。若硬件转码中途异常退出，浏览器收到结束或错误事件后会尝试从当前位置用 CPU 续播一次。
 
+VAAPI 硬解转码失败后，会在原有启动时限内依次尝试飞牛和系统目录下的其他 FFmpeg，再尝试 CPU 解码和硬编。服务端保留系统配置的 `LIBVA_DRIVER_NAME` 和 `LIBVA_DRIVERS_PATH`。播放时选择「720P」和「硬解优先」，在「媒体信息 → 播放状态 → 服务端加速」查看实际 FFmpeg 路径、硬件路径或回退原因。错误分类来自有限的 FFmpeg 输出，仅供定位，不显示原始日志。若显示硬件转码中断，请记录中断前的加速设备和播放位置。
+
 在 NAS 上用 `ffmpeg -encoders` 检查 `h264_vaapi` 或 `h264_nvenc`，用 `ffmpeg -filters` 检查 `scale_vaapi` 或 `scale_cuda`。还需安装对应驱动，并确保 MusePlayer 应用用户能访问 `/dev/dri/renderD*` 或 NVIDIA 设备节点。管理员终端的权限可能与应用用户不同。
 
 真机验证时，对同一视频切换可用画质并拖动进度，检查加速状态、分辨率和音画同步。可用 Intel 的 `intel_gpu_top` 或 NVIDIA 的 `nvidia-smi dmon` 对照视频引擎负载。

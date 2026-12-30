@@ -17,7 +17,9 @@ VIDEO_RATES = {'2160': '18000k', '1440': '9000k', '1080': '4800k', '720': '2400k
 SLOTS = threading.BoundedSemaphore(3)
 STOP = threading.Event()
 # Do not pass the application's gateway credentials to media decoders.
-ENV = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH', 'LANG') if key in os.environ}
+ENV = {key: os.environ[key] for key in (
+    'PATH', 'LD_LIBRARY_PATH', 'LANG', 'LIBVA_DRIVER_NAME', 'LIBVA_DRIVERS_PATH'
+) if key in os.environ}
 
 
 def source(tool, fd, *options):
@@ -74,13 +76,23 @@ def rockchip_node():
     return None
 
 
-def rkmpp_binary(default):
+def ffmpeg_binaries(default):
     # fnOS may ship a different FFmpeg build from the first one on PATH.
     candidates = [default, '/usr/trim/lib/mediasrv/ffmpeg', '/usr/trim/bin/ffmpeg',
                   '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']
-    for binary in dict.fromkeys(candidates):
-        if not os.access(binary, os.X_OK):
+    seen = set()
+    for binary in candidates:
+        path = os.path.realpath(binary)
+        if path in seen:
             continue
+        if binary != default and not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+            continue
+        seen.add(path)
+        yield binary
+
+
+def rkmpp_binary(default):
+    for binary in ffmpeg_binaries(default):
         try:
             result = subprocess.run([binary, '-hide_banner', '-encoders'], env=ENV,
                                     capture_output=True, timeout=2)
@@ -181,7 +193,9 @@ def video_commands(fd, quality, start, cpu, software_only=False, auto=False):
         name += '（手动软解）'
     elif reason:
         name += f'（自动回退 · {reason}）'
-    elif attempted or cpu:
+    elif cpu:
+        name += '（硬件转码中断，CPU 续播）'
+    elif attempted:
         name += '（自动回退）'
     else:
         name += f'（{unavailable_reason()}）'
@@ -201,13 +215,48 @@ def transcode(fd, quality, start, client, report=None, cpu=False, software=False
               '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1']
     with worker():
         deadline = time.monotonic() + 10
+        failures = []
         for accelerator, name, cmd in commands:
-            if accelerator and time.monotonic() >= deadline:
-                continue
-            startup_deadline = min(deadline, time.monotonic() + 5) if accelerator else None
-            retry = yield from run_encoder(cmd + output, fd, client, startup_deadline, name, report, accelerator)
-            if not retry:
-                return
+            vaapi = accelerator and accelerator[0] == 'vaapi'
+            binaries = ffmpeg_binaries(cmd[0]) if vaapi else [cmd[0]]
+            for binary in binaries:
+                if accelerator and time.monotonic() >= deadline:
+                    break
+                startup_deadline = min(deadline, time.monotonic() + 5) if accelerator else None
+                mode = name
+                if vaapi and os.path.isabs(binary):
+                    mode += f' · {binary}'
+                if failures and (not accelerator or (vaapi and '-hwaccel' not in cmd)):
+                    mode += ' · ' + '；'.join(dict.fromkeys(failures))
+                failure = yield from run_encoder([binary, *cmd[1:], *output], fd, client,
+                                                 startup_deadline, mode, report, accelerator)
+                if not failure:
+                    return
+                if vaapi:
+                    stage = '硬解转码' if '-hwaccel' in cmd else '上传硬编'
+                    failures.append(f'{stage} {binary}：{failure}')
+
+
+def vaapi_error(stderr):
+    # Only fixed labels may leave the server. FFmpeg can include private media
+    # paths, metadata and control characters in its diagnostic output.
+    message = stderr.decode('utf-8', 'replace').lower()
+    for patterns, label in [
+        (('permission denied', 'operation not permitted'), '设备或驱动访问被拒绝'),
+        (('error while loading shared libraries', 'symbol lookup error'), '动态库加载失败'),
+        (("unknown encoder 'h264_vaapi'", 'encoder h264_vaapi not found'), '缺少 h264_vaapi 编码器'),
+        (("no such filter: 'scale_vaapi'",), '缺少 scale_vaapi 滤镜'),
+        (('unrecognized option', 'unrecognized hwaccel'), 'FFmpeg 不支持硬件参数'),
+        (('no va display', 'initialise vaapi', 'initialize vaapi', 'device creation failed',
+          'failed to open vaapi', 'libva error'), 'VAAPI 设备或驱动初始化失败'),
+        (('rate control', 'rc mode'), '硬编码率控制不兼容'),
+        (('no usable encoding', 'no usable entrypoint', 'h264_vaapi'), 'H.264 硬编码失败'),
+        (('scale_vaapi', 'hwupload', 'filter network', 'impossible to convert'), '硬件缩放或像素格式转换失败'),
+        (('hwaccel', 'hardware accelerator', 'failed setup for format', 'decode'), '硬件解码失败'),
+    ]:
+        if any(pattern in message for pattern in patterns):
+            return label
+    return '未输出有效媒体数据'
 
 
 def has_media(data):
@@ -227,34 +276,54 @@ def has_media(data):
 def run_encoder(cmd, fd, client, deadline, name, report, accelerator):
     pending = bytearray()
     started = False
+    errors = bytearray()
+    capture = accelerator and accelerator[0] == 'vaapi'
     try:
         proc = subprocess.Popen(cmd, env=ENV, pass_fds=(fd,), stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.PIPE if capture else subprocess.DEVNULL)
     except OSError:
         # An optional vendor binary may disappear after capability detection.
         if accelerator:
-            return True
+            return 'FFmpeg 启动失败'
         raise
     with proc:
+        readers = [proc.stdout, client]
+        if capture:
+            readers.append(proc.stderr)
+            os.set_blocking(proc.stderr.fileno(), False)
+
+        def drain_errors():
+            chunk = proc.stderr.read1(65536)
+            if not chunk:
+                readers.remove(proc.stderr)
+            elif not started:
+                errors.extend(chunk[:max(0, 8192 - len(errors))])
+
         try:
             while not STOP.is_set():
                 if deadline and not started and time.monotonic() >= deadline:
-                    return True
-                ready, _, _ = select.select([proc.stdout, client], [], [], 1)
+                    return '硬件启动超时'
+                ready, _, _ = select.select(readers, [], [], 1)
                 if client in ready:
                     return False
+                if proc.stderr in ready:
+                    drain_errors()
                 if proc.stdout not in ready:
                     continue
                 chunk = proc.stdout.read1(65536)
                 if not chunk:
                     if started and deadline and proc.wait() and report:
                         report(name, True, accelerator)
+                    if not started and capture:
+                        if proc.stderr in readers:
+                            drain_errors()
+                        return vaapi_error(errors)
                     return not started
                 if not started:
                     if deadline:
                         pending.extend(chunk)
                         if len(pending) > 2 ** 20:
-                            return True
+                            return '启动缓冲超限'
                         if not has_media(pending):
                             continue
                         chunk = bytes(pending)

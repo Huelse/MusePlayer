@@ -169,6 +169,7 @@ class PlayerTests(unittest.TestCase):
 
         with patch.object(media, 'rockchip_node', return_value='/dev/mpp_service'), \
                 patch.object(os, 'access', return_value=True), \
+                patch.object(os.path, 'isfile', return_value=True), \
                 patch.object(shutil, 'which', return_value='/usr/bin/ffmpeg'), \
                 patch.object(subprocess, 'run', side_effect=probe):
             commands = list(media.video_commands(5, '720', 12, False))
@@ -208,6 +209,35 @@ class PlayerTests(unittest.TestCase):
                 patch.object(media, 'video_commands', return_value=commands):
             self.assertEqual(b''.join(media.transcode(stream.fileno(), '720', 0, service)), b'cpu\n')
 
+    def test_vaapi_retry_and_diagnostics(self):
+        broken = self.root / 'broken'
+        broken.write_text(f'#!{sys.executable}\nimport sys\n'
+                          'sys.stderr.write("Unknown encoder \'h264_vaapi\' /private/video" + "x"*200000)\n')
+        broken.chmod(0o700)
+        device = ('vaapi', '/dev/dri/renderD128')
+        fragment = b'\x00\x00\x00\x09mdat1'
+        commands = [(device, 'VAAPI', [str(broken), '-c', f'import os; os.write(1, {fragment!r})', '-hwaccel']),
+                    (None, 'CPU', [sys.executable, '-c', 'print("cpu")'])]
+        for candidates in [[str(broken)], [str(broken), sys.executable]]:
+            reports = []
+            client, service = socket.socketpair()
+            with client, service, self.track.open('rb') as stream, \
+                    patch.object(media, 'video_commands', return_value=commands), \
+                    patch.object(media, 'ffmpeg_binaries', return_value=candidates):
+                data = b''.join(media.transcode(stream.fileno(), '720', 0, service,
+                                                lambda *args: reports.append(args)))
+            mode, failed, active = reports[0]
+            self.assertFalse(failed)
+            self.assertNotIn('/private/video', mode)
+            if len(candidates) == 1:
+                self.assertEqual(data, b'cpu\n')
+                self.assertIsNone(active)
+                self.assertIn('缺少 h264_vaapi 编码器', mode)
+            else:
+                self.assertEqual(data, fragment)
+                self.assertEqual(active, device)
+                self.assertIn(sys.executable, mode)
+
     def test_encoder_fallback(self):
         header = b'\x00\x00\x00\x0cmoovmdat'
         fragment = header + b'\x00\x00\x00\x09mdat1'
@@ -221,13 +251,15 @@ class PlayerTests(unittest.TestCase):
             reports = []
             client, service = socket.socketpair()
             with client, service, self.track.open('rb') as stream, \
-                    patch.object(media, 'video_commands', return_value=commands):
+                    patch.object(media, 'video_commands', return_value=commands), \
+                    patch.object(media, 'ffmpeg_binaries', return_value=[sys.executable]):
                 data = b''.join(media.transcode(stream.fileno(), '720', 0, service,
                                                 lambda *args: reports.append(args)))
             self.assertEqual(data, fragment if payload == fragment else b'cpu')
             active = device if payload == fragment else None
-            self.assertEqual(reports[0], (expected, False, active))
-            self.assertEqual(reports[-1], (expected, payload == fragment and code == 1, active))
+            self.assertTrue(reports[0][0].startswith(expected))
+            self.assertEqual(reports[0][1:], (False, active))
+            self.assertEqual(reports[-1][1:], (payload == fragment and code == 1, active))
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'requires ffmpeg')
     def test_manual_software(self):
@@ -267,7 +299,12 @@ class PlayerTests(unittest.TestCase):
                     out.write_bytes(b''.join(media.transcode(stream.fileno(), quality, 0.5, service,
                                                           lambda *args: reports.append(args))))
                 mode = 'AAC' if quality == 'audio' else 'CPU · libx264（自动回退）'
-                self.assertEqual(reports, [(mode, False, None)])
+                self.assertEqual(len(reports), 1)
+                self.assertTrue(reports[0][0].startswith(mode))
+                self.assertEqual(reports[0][1:], (False, None))
+                if quality != 'audio':
+                    self.assertIn('硬解转码', reports[0][0])
+                    self.assertIn('上传硬编', reports[0][0])
                 with out.open('rb') as result:
                     info = media.probe(result.fileno())
                 self.assertEqual(info['streams'][0].get('height'), height)

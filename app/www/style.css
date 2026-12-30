@@ -532,6 +532,7 @@ dt {
   color: #aab4c7;
 }
 dd {
+  overflow-wrap: anywhere;
   margin: 0;
 }
 @media (max-width: 800px) {
