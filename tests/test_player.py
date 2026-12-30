@@ -135,6 +135,26 @@ class PlayerTests(unittest.TestCase):
         self.assertIn('hwupload', ' '.join(commands[1][2]))
         self.assertIn('scale_cuda', ' '.join(commands[2][2]))
 
+    def test_auto_high_tiers(self):
+        with patch.object(media, 'devices', return_value=[('vaapi', '/dev/dri/renderD128')]), \
+                patch.object(shutil, 'which', return_value='ffmpeg'):
+            for tier, rate in [('1440', '9000k'), ('2160', '18000k')]:
+                commands = list(media.video_commands(7, tier, 12, False, auto=True))
+                self.assertEqual(len(commands), 4)
+                first = commands[0][2]
+                self.assertIn('-hwaccel', first)
+                self.assertIn(rate, first)
+                self.assertIn(tier, first[first.index('-vf') + 1])
+                for _, name, cmd in commands[1:]:
+                    self.assertIn('720P', name)
+                    self.assertIn('720', cmd[cmd.index('-vf') + 1])
+                for cpu, software in [(True, False), (False, True)]:
+                    fallback = list(media.video_commands(7, tier, 12, cpu, software, auto=True))
+                    self.assertEqual(len(fallback), 1)
+                    self.assertIn('720P', fallback[0][1])
+                manual = list(media.video_commands(7, tier, 12, False))
+                self.assertIn(tier, manual[-1][2][manual[-1][2].index('-vf') + 1])
+
     def test_rockchip_detection(self):
         with patch.object(os.path, 'exists', side_effect=lambda p: p == '/dev/mpp_service'):
             self.assertEqual(list(media.devices()), [('rkmpp', '/dev/mpp_service')])
@@ -239,7 +259,8 @@ class PlayerTests(unittest.TestCase):
                 self.assertTrue(media.has_media(data))
                 self.assertIn('RKMPP', reports[0][0])
                 self.assertFalse(reports[0][1])
-            for quality, height in [('360', 360), ('720', 450), ('1080', 450), ('audio', None)]:
+            for quality, height in [('360', 360), ('720', 450), ('1080', 450),
+                                    ('1440', 450), ('2160', 450), ('audio', None)]:
                 out = self.root / 'output.mp4'
                 reports = []
                 with patch.object(media, 'devices', return_value=[('vaapi', '/dev/nonexistent')]):

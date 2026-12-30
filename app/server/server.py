@@ -142,7 +142,8 @@ class Handler(BaseHTTPRequestHandler):
 
             cpu = args.get('cpu') == ['1']
             software = args.get('decoder') == ['software']
-            with closing(media.transcode(fd, quality, start, self.connection, report, cpu, software)) as stream:
+            auto = args.get('auto') == ['1']
+            with closing(media.transcode(fd, quality, start, self.connection, report, cpu, software, auto)) as stream:
                 first = next(stream, None)
                 if not first:
                     raise ValueError('转码失败，请检查系统编码器')

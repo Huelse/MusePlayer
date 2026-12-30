@@ -22,7 +22,7 @@ let volumeTipTimer;
 const preferences = {
   queue: innerWidth > 800,
   continuous: true,
-  videoQuality: "original",
+  videoQuality: "auto",
   decoder: "hardware",
   audioQuality: "original",
   volume: Number(volume.value),
@@ -233,15 +233,17 @@ async function select(i, resume, cachedInfo) {
   nav.children[i].scrollIntoView({ block: "nearest" });
 
   beginLoading();
+  let source;
   try {
     const info = cachedInfo ?? await request("info", path());
     if (token !== revision) return;
     metadata = info;
     $("info").disabled = false;
     duration = Number(info.format.duration) || 0;
-    video.hidden = !info.streams.some(
+    source = info.streams.find(
       (s) => s.codec_type === "video" && !s.disposition?.attached_pic,
     );
+    video.hidden = !source;
     $("hero").hidden = !video.hidden;
     $("hero").classList.toggle("audio", video.hidden);
     const tags = info.format.tags || {};
@@ -255,14 +257,25 @@ async function select(i, resume, cachedInfo) {
     renderNotice(error.message + "，尝试直接播放");
   }
   videoSettings.hidden = video.hidden;
-  for (const option of choices)
-    option.hidden =
-      !!metadata &&
-      option.value !== "original" &&
-      video.hidden !== (option.value === "audio");
+  const shortEdge = Math.min(source?.width || Infinity, source?.height || 720);
+  // Each tier caps the short edge. Keep the first tier covering the source,
+  // including cropped widescreen films, and all lower tiers.
+  sourceTier = ["360", "720", "1080", "1440", "2160"].find(
+    (tier) => shortEdge <= Number(tier),
+  ) || "2160";
+  for (const option of choices) {
+    const value = option.value;
+    if (video.hidden) option.hidden = !["original", "audio"].includes(value);
+    else if (value === "audio") option.hidden = !!metadata;
+    else option.hidden = Number(value) > Number(sourceTier);
+  }
   const preferred = resume?.get("quality") || preferences[qualityKey()];
-  if (choices.some((option) => !option.hidden && option.value === preferred))
-    setQuality(preferred);
+  const available = (value) => choices.some((o) => !o.hidden && o.value === value);
+  const fallback = video.hidden ? "original" : "auto";
+  setQuality(available(preferred) ? preferred : fallback);
+  const resumedTier = resume?.get("tier");
+  if (quality.value === "auto" && Number(resumedTier) > 0 && available(resumedTier))
+    activeQuality = resumedTier;
   $("toggleAnalysis").disabled = false;
   showAnalysis(video.hidden);
   quality.disabled = false;
@@ -279,6 +292,10 @@ async function select(i, resume, cachedInfo) {
   const canResume = time > 0 && time <= 1e8 && (!duration || time < duration);
   load(canResume ? time : 0, true, !!resume);
 }
+// Keep the user's selection separate from the current stream across seeks.
+let activeQuality = "original";
+let sourceTier = "720";
+let pendingSeek = 0;
 let compatTimer;
 function bufferedAhead() {
   const { buffered, currentTime } = video;
@@ -289,7 +306,7 @@ function bufferedAhead() {
   return 0;
 }
 function offerCompatibility() {
-  if (compatTimer || quality.value !== "original") return;
+  if (compatTimer || activeQuality !== "original") return;
   $("compat").hidden = false;
   compatTimer = setTimeout(() => {
     $("compat").hidden = true;
@@ -301,21 +318,31 @@ function hideCompatibility() {
   $("compat").hidden = true;
 }
 $("compat").onclick = () => {
-  setQuality(video.videoHeight > 720 ? "1080" : "720");
+  const tier = String(Math.min(Number(sourceTier), 1080));
+  setQuality(tier);
   load(position(), !video.paused);
 };
 // A source change resets browser frame counters, including a transcoded seek.
 let waits = 0;
+let lastStall = -Infinity;
 let playing = false;
 video.addEventListener("waiting", () => {
   if (playing && !video.seeking && !video.paused) {
     waits++;
-    if (waits >= 2 && !video.hidden && bufferedAhead() < 1)
-      offerCompatibility();
+    if (!video.hidden && activeQuality === "original" && bufferedAhead() < 1) {
+      const now = performance.now();
+      if (quality.value === "auto" && metadata) {
+        if (now - lastStall <= 30000) {
+          activeQuality = String(Math.min(720, Number(sourceTier)));
+          load(position(), true);
+        } else lastStall = now;
+      } else if (waits >= 2) offerCompatibility();
+    }
   }
   playing = false;
 });
 video.addEventListener("seeking", () => {
+  lastStall = -Infinity;
   playing = false;
   if (video.seeking && !video.error) beginLoading();
 });
@@ -346,6 +373,7 @@ async function recoverStream() {
   const { failed } = await streamStatus(id);
   if (id !== streamId) return true;
   if (!failed) return false;
+  if (quality.value === "auto" && Number(activeQuality) > 720) activeQuality = "720";
   load(position() || offset, true, false, true);
   return true;
 }
@@ -353,19 +381,22 @@ function load(t, play, fromPopup = false, cpu = false) {
   beginLoading();
   hideCompatibility();
   waits = 0;
+  lastStall = -Infinity;
   playing = false;
-  const original = quality.value === "original";
+  const original = activeQuality === "original";
   $("decoderHint").hidden = !original;
   streamId = original || video.hidden
     ? ""
     : crypto.getRandomValues(new Uint32Array(4)).join("-");
   deviceName = "";
   acceleration = original ? "原画直放 · 浏览器解码" : "等待转码";
+  pendingSeek = original ? t : 0;
   offset = original ? 0 : t;
   video.preload = play ? "metadata" : "auto";
   video.src = endpoint("play", {
     path: path(),
-    quality: quality.value,
+    quality: activeQuality,
+    ...(quality.value === "auto" && !original && { auto: 1 }),
     start: offset,
     ...(streamId && { stream: streamId, decoder: decoder.value }),
     ...(cpu && { cpu: 1 }),
@@ -379,6 +410,7 @@ function load(t, play, fromPopup = false, cpu = false) {
     });
     if (original && Number.isFinite(video.duration)) duration = video.duration;
     if (original && t) video.currentTime = t;
+    pendingSeek = 0;
     update();
   };
   if (play) start(fromPopup);
@@ -415,9 +447,14 @@ async function start(fromPopup = false) {
 }
 video.onerror = async () => {
   if (!video.hasAttribute("src")) return;
-  if (quality.value === "original" && metadata) {
-    setQuality(video.hidden ? "audio" : "720");
-    load(position() || 0, true);
+  if (activeQuality === "original" && metadata) {
+    if (quality.value === "auto") activeQuality = sourceTier;
+    else setQuality(video.hidden ? "audio" : String(Math.min(720, Number(sourceTier))));
+    load(position() || pendingSeek, true);
+  } else if (quality.value === "auto" && Number(activeQuality) > 720) {
+    // A browser can reject a high-resolution H.264 stream even after GPU startup.
+    activeQuality = "720";
+    load(position() || offset, true);
   } else if (!(await recoverStream())) {
     acceleration = "播放失败";
     notice("无法播放，请检查权限、编码器或切换播放质量");
@@ -468,10 +505,10 @@ function seekTo(seconds) {
   if (!duration) return;
   scrubbing = false;
   // A transcoder cannot start at EOF. Keep the final frame reachable.
-  const limit = quality.value === "original" ? duration : duration - 0.1;
+  const limit = activeQuality === "original" ? duration : duration - 0.1;
   const t = Math.max(0, Math.min(seconds, limit));
   if (!video.hasAttribute("src")) offset = t;
-  else if (quality.value === "original") video.currentTime = t;
+  else if (activeQuality === "original") video.currentTime = t;
   else load(t, !video.paused);
   update();
 }
@@ -520,6 +557,7 @@ function showQualityOptions(open) {
 function setQuality(value) {
   showQualityOptions(false);
   quality.value = value;
+  activeQuality = value === "auto" ? "original" : value;
   for (const option of choices) {
     const selected = option.value === value;
     option.setAttribute("aria-pressed", String(selected));
@@ -532,9 +570,9 @@ for (const option of choices) {
     if (event.detail === 0) quality.focus();
     else option.blur();
     showQualityOptions(false);
+    remember(qualityKey(), option.value);
     if (option.value === quality.value) return;
     setQuality(option.value);
-    remember(qualityKey(), quality.value);
     load(position(), !video.paused || !!video.error);
   };
 }
@@ -606,6 +644,7 @@ $("popout").onclick = () => {
       path: path(),
       time,
       quality: quality.value,
+      ...(quality.value === "auto" && activeQuality !== "original" && { tier: activeQuality }),
       decoder: decoder.value,
       flip: $("flip").value,
       rotation: $("rotation").value,
@@ -678,9 +717,9 @@ function refreshDiagnostics() {
   $("deviceLabel").hidden = $("deviceName").hidden = !deviceName;
   $("deviceName").textContent = deviceName;
   $("playMode").textContent =
-    quality.value === "original"
-      ? "原画直放"
-      : quality.textContent + " 转码";
+    (quality.value === "auto" ? "自动 · " : "") +
+    (activeQuality === "original" ? "原画直放" :
+      quality.value === "auto" ? "转码" : quality.textContent + " 转码");
   const stats = video.getVideoPlaybackQuality?.();
   const total = stats?.totalVideoFrames;
   const dropped = stats?.droppedVideoFrames;

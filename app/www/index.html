@@ -137,9 +137,12 @@
               </details>
               <div id="qualityPicker">
                 <button id="quality" title="播放质量" aria-expanded="false"
-                  aria-controls="qualityOptions" value="original">原始</button>
+                  aria-controls="qualityOptions" value="auto">自动</button>
                 <div id="qualityOptions" role="group" aria-label="播放质量" hidden>
-                  <button value="original">原始</button>
+                  <button value="auto" title="优先原画直放，不兼容时自动转码">自动</button>
+                  <button value="original" title="浏览器直接播放源文件">原始</button>
+                  <button value="2160" title="转码，最高 2160P">4K</button>
+                  <button value="1440" title="转码，最高 1440P">2K</button>
                   <button value="1080" title="兼容转码，最高 1080P">1080P</button>
                   <button value="720">720P</button>
                   <button value="360">360P</button>

@@ -1,7 +1,7 @@
 appname = MusePlayer
-version = 1.2.0
+version = 1.2.1
 display_name = MusePlayer
-desc = 双击播放影音文件，浏览同目录播放列表，查看编码参数、实时波形与频谱，支持原画直放和 1080P、720P、360P 实时转码，自动启用 GPU 加速。
+desc = 双击播放影音文件，浏览同目录播放列表，查看编码参数、实时波形与频谱，支持自动画质、原画直放和最高 4K 实时转码，转码时优先使用 GPU 加速。
 platform = all
 source = thirdparty
 maintainer = Huelse

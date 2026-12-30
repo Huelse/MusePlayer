@@ -13,7 +13,7 @@ from pathlib import Path
 # Exclude playlist / concat demuxers, which can open additional paths.
 FORMATS = ('mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpegts,mpeg,asf,rm,ogg,mxf,'
            'mp3,flac,wav,aac,ape,aiff,ac3,eac3,dts,wv,dsf,iff,amr')
-VIDEO_RATES = {'1080': '4800k', '720': '2400k', '360': '640k'}
+VIDEO_RATES = {'2160': '18000k', '1440': '9000k', '1080': '4800k', '720': '2400k', '360': '640k'}
 SLOTS = threading.BoundedSemaphore(3)
 STOP = threading.Event()
 # Do not pass the application's gateway credentials to media decoders.
@@ -105,12 +105,15 @@ def devices():
         yield 'cuda', '0'
 
 
-def video_commands(fd, quality, start, cpu, software_only=False):
+def video_commands(fd, quality, start, cpu, software_only=False, auto=False):
+    # Limit automatic output to 720p when full hardware acceleration fails.
+    full_only = auto and int(quality) > 720
     rate = VIDEO_RATES[quality]
-    height = f'trunc(min(ih\\,{quality})/2)*2'
+    # Limit the short edge, preserving portrait orientation without upscaling.
+    height = f'trunc(min(ih\\,{quality}*ih/min(iw\\,ih))/2)*2'
     common = ['-map', '0:V:0', '-map', '0:a:0?']
     limits = ['-maxrate', rate, '-bufsize', rate, '-force_key_frames', 'expr:gte(t,n_forced*2)']
-    if quality == '1080':
+    if int(quality) >= 1080:
         limits += ['-profile:v', 'main', '-bf', '0', '-refs', '1']
     options = ['-nostdin', '-ss', str(start), '-threads', '2']
     software = source('ffmpeg', fd, *options) + common
@@ -138,6 +141,8 @@ def video_commands(fd, quality, start, cpu, software_only=False):
             hardware = [binary, *decode, *software[1:]]
             resize = f'scale_rkrga=w=trunc(iw*oh/ih/2)*2:h={height}:format=nv12'
             yield accelerator, 'RKMPP · 硬解 + RGA 缩放 + 硬编', hardware + ['-vf', resize] + encode
+            if full_only:
+                continue
             # Keep the VPU encoder even without RGA or a compatible decoder.
             filters = ['-vf', scale + ',format=nv12']
             download = ['-vf', 'hwdownload,format=nv12,' + scale + ',format=nv12']
@@ -157,12 +162,18 @@ def video_commands(fd, quality, start, cpu, software_only=False):
         hardware = source('ffmpeg', fd, *options, *decode) + common
         resize = f'scale_{backend}=w=-2:h={height}:format=nv12'
         yield accelerator, name + ' · 硬解 + 硬编', hardware + ['-vf', resize] + encode
+        if full_only:
+            continue
         upload = software
         filters = scale + ',format=nv12'
         if vaapi:
             upload = source('ffmpeg', fd, '-vaapi_device', device, *options) + common
             filters += ',hwupload'
         yield accelerator, name + ' · CPU 解码 + 硬编', upload + ['-vf', filters] + encode
+    if full_only:
+        for device, name, cmd in video_commands(fd, '720', start, cpu, software_only):
+            yield device, name + ' · 降至 720P', cmd
+        return
     encode = ['-vf', scale, '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
               '-threads', '2', '-preset', 'veryfast', '-crf', '22']
     name = 'CPU · libx264'
@@ -177,14 +188,14 @@ def video_commands(fd, quality, start, cpu, software_only=False):
     yield None, name, software + encode + limits
 
 
-def transcode(fd, quality, start, client, report=None, cpu=False, software=False):
+def transcode(fd, quality, start, client, report=None, cpu=False, software=False, auto=False):
     if (quality != 'audio' and quality not in VIDEO_RATES) or not 0 <= start <= 1e8:
         raise ValueError('无效的转码参数')
     if quality == 'audio':
         audio = source('ffmpeg', fd, '-nostdin', '-ss', str(start), '-threads', '2')
         commands = [(None, 'AAC', audio + ['-map', '0:a:0'])]
     else:
-        commands = video_commands(fd, quality, start, cpu, software)
+        commands = video_commands(fd, quality, start, cpu, software, auto)
     output = ['-c:a', 'aac', '-ac', '2', '-b:a', '128k', '-map_metadata', '-1',
               '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
               '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1']
