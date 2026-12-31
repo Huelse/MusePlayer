@@ -224,8 +224,6 @@ def transcode(fd, quality, start, client, report=None, cpu=False, software=False
                     break
                 startup_deadline = min(deadline, time.monotonic() + 5) if accelerator else None
                 mode = name
-                if vaapi and os.path.isabs(binary):
-                    mode += f' · {binary}'
                 if failures and (not accelerator or (vaapi and '-hwaccel' not in cmd)):
                     mode += ' · ' + '；'.join(dict.fromkeys(failures))
                 failure = yield from run_encoder([binary, *cmd[1:], *output], fd, client,
@@ -234,7 +232,7 @@ def transcode(fd, quality, start, client, report=None, cpu=False, software=False
                     return
                 if vaapi:
                     stage = '硬解转码' if '-hwaccel' in cmd else '上传硬编'
-                    failures.append(f'{stage} {binary}：{failure}')
+                    failures.append(f'{stage}：{failure}')
 
 
 def vaapi_error(stderr):

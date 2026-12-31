@@ -15,7 +15,7 @@ const qualityPicker = $("qualityPicker");
 const qualityOptions = $("qualityOptions");
 const choices = Array.from(qualityOptions.querySelectorAll("button"));
 const seek = $("seek");
-const analysis = scope(video, document.querySelector("canvas"), $("scale"));
+const analysis = scope(video, document.querySelector("#analysis canvas"), $("scale"));
 const volume = $("volume");
 const volumeTip = $("volumeTip");
 let volumeTipTimer;
@@ -78,12 +78,14 @@ let folder = "",
   index = -1,
   metadata,
   offset = 0,
+  pendingSeek = 0,
   duration = 0,
   revision = 0,
   scrubbing = false;
 const filename = () => files[index];
 const path = () => folder + "/" + filename();
-const position = () => offset + video.currentTime;
+// Keep the target time when another quality is chosen before metadata arrives.
+const position = () => pendingSeek || offset + video.currentTime;
 const endpoint = (route, args) => route + "?" + new URLSearchParams(args);
 const handoffKey = "MusePlayer.handoff";
 function takeHandoff(path) {
@@ -96,30 +98,62 @@ function takeHandoff(path) {
     // Storage may be unavailable in an embedded browser.
   }
 }
-let loadingTimer;
+const heldFrame = $("heldFrame");
+let revealFrame;
+let loading = false;
+let directoryLoad;
+let directoryErrorTimer;
+function beginLoading() {
+  cancelAnimationFrame(revealFrame);
+  if (loading) return;
+  loading = true;
+  renderNotice("加载中…", true);
+  // Keep the last available frame through buffering, seeks and source changes.
+  if (!video.hidden && video.videoWidth && video.readyState >= video.HAVE_CURRENT_DATA) {
+    heldFrame.width = video.videoWidth;
+    heldFrame.height = video.videoHeight;
+    try {
+      heldFrame.getContext("2d").drawImage(video, 0, 0);
+      // The next file resets rotation and mirroring independently.
+      heldFrame.classList.toggle("sideways", video.classList.contains("sideways"));
+      heldFrame.style.transform = video.style.transform;
+      heldFrame.hidden = false;
+    } catch {
+      // Seeking must still work if the browser cannot copy the current frame.
+      heldFrame.width = 0;
+    }
+  }
+}
 function notice(text = "") {
-  clearTimeout(loadingTimer);
-  loadingTimer = undefined;
+  cancelAnimationFrame(revealFrame);
+  if (!heldFrame.hidden) {
+    heldFrame.hidden = true;
+    heldFrame.width = 0;
+  }
+  loading = false;
   renderNotice(text);
 }
-function renderNotice(text) {
+function renderNotice(text, isLoading = false) {
+  clearTimeout(directoryErrorTimer);
+  $("notice").classList.toggle("loading", isLoading);
   $("notice").textContent = text;
   $("notice").hidden = !text;
 }
-function beginLoading() {
-  // Keep one deadline across metadata lookup, source changes and seeking.
-  if (loadingTimer !== undefined) return;
-  renderNotice("");
-  loadingTimer = setTimeout(() => renderNotice("加载中…"), 3000);
+function readyToShow() {
+  return !video.seeking && video.readyState >=
+    (video.paused ? video.HAVE_CURRENT_DATA : video.HAVE_FUTURE_DATA);
 }
 function finishReadyLoad() {
-  if (
-    loadingTimer !== undefined &&
-    !video.seeking &&
-    video.readyState >=
-      (video.paused ? video.HAVE_CURRENT_DATA : video.HAVE_FUTURE_DATA)
-  )
-    notice();
+  // The old video's pause/canplay events cannot complete a directory switch.
+  if (directoryLoad || !loading || !readyToShow()) return;
+  if (heldFrame.hidden) return notice();
+  // Give the browser a paint with the new frame, including paused seeks.
+  cancelAnimationFrame(revealFrame);
+  revealFrame = requestAnimationFrame(() => {
+    revealFrame = requestAnimationFrame(() => {
+      if (readyToShow()) notice();
+    });
+  });
 }
 async function request(route, path) {
   const response = await fetch(endpoint(route, { path }));
@@ -140,14 +174,15 @@ function renderQueue(show) {
 async function browse(directory, name, resume, cached) {
   const token = ++revision;
   $("popout").disabled = true;
-  notice("读取目录…");
+  directoryLoad ??= { wasPlaying: !video.paused };
+  beginLoading();
+  video.pause();
   try {
     let names;
     try {
       names = cached?.files ?? await request("list", directory);
     } catch (error) {
       if (token !== revision || error.directory !== directory) throw error;
-      notice("等待目录授权…");
       if (
         !(await authorizeDirectory(directory, (p) =>
           confirm("授权读取目录 " + p + "？"),
@@ -177,16 +212,25 @@ async function browse(directory, name, resume, cached) {
     const selected = name ? files.indexOf(name) : files.length ? 0 : -1;
     select(selected, resume, cached?.metadata);
   } catch (error) {
-    if (token === revision) notice(error.message);
+    if (token !== revision) return;
+    const { wasPlaying } = directoryLoad;
+    directoryLoad = undefined;
+    notice(error.message);
+    if (video.hasAttribute("src")) {
+      directoryErrorTimer = setTimeout(() => notice(), 3000);
+      if (wasPlaying) start();
+    }
   } finally {
     if (token === revision) $("popout").disabled = isPopout;
   }
 }
 async function select(i, resume, cachedInfo) {
+  directoryLoad = undefined;
   streamId = "";
   const token = ++revision;
   $("popout").disabled = isPopout || i >= 0;
-  notice();
+  if (i >= 0) beginLoading();
+  else notice();
   dialog.close();
   hideCompatibility();
   video.pause();
@@ -205,7 +249,7 @@ async function select(i, resume, cachedInfo) {
   $("toggleAnalysis").disabled = true;
   showAnalysis(false);
   scrubbing = false;
-  duration = offset = 0;
+  duration = offset = pendingSeek = 0;
   setQuality("original");
   $("info").disabled = true;
   $("prev").disabled = i <= 0;
@@ -232,7 +276,6 @@ async function select(i, resume, cachedInfo) {
   nav.children[i].classList.add("active");
   nav.children[i].scrollIntoView({ block: "nearest" });
 
-  beginLoading();
   let source;
   try {
     const info = cachedInfo ?? await request("info", path());
@@ -295,7 +338,6 @@ async function select(i, resume, cachedInfo) {
 // Keep the user's selection separate from the current stream across seeks.
 let activeQuality = "original";
 let sourceTier = "720";
-let pendingSeek = 0;
 let compatTimer;
 function bufferedAhead() {
   const { buffered, currentTime } = video;
@@ -327,6 +369,11 @@ let waits = 0;
 let lastStall = -Infinity;
 let playing = false;
 video.addEventListener("waiting", () => {
+  // A queued waiting event can arrive after playback has already recovered.
+  if (!video.paused && !video.seeking && !video.ended && !video.error &&
+      video.readyState < video.HAVE_FUTURE_DATA) {
+    beginLoading();
+  }
   if (playing && !video.seeking && !video.paused) {
     waits++;
     if (!video.hidden && activeQuality === "original" && bufferedAhead() < 1) {
@@ -370,8 +417,9 @@ async function streamStatus(id) {
 async function recoverStream() {
   const id = streamId;
   if (!id) return false;
+  const token = revision;
   const { failed } = await streamStatus(id);
-  if (id !== streamId) return true;
+  if (token !== revision || id !== streamId) return true;
   if (!failed) return false;
   if (quality.value === "auto" && Number(activeQuality) > 720) activeQuality = "720";
   load(position() || offset, true, false, true);
@@ -409,7 +457,7 @@ function load(t, play, fromPopup = false, cpu = false) {
       deviceName = device || "";
     });
     if (original && Number.isFinite(video.duration)) duration = video.duration;
-    if (original && t) video.currentTime = t;
+    if (original && pendingSeek) video.currentTime = pendingSeek;
     pendingSeek = 0;
     update();
   };
@@ -446,11 +494,11 @@ async function start(fromPopup = false) {
   }
 }
 video.onerror = async () => {
-  if (!video.hasAttribute("src")) return;
+  if (directoryLoad || !video.hasAttribute("src")) return;
   if (activeQuality === "original" && metadata) {
     if (quality.value === "auto") activeQuality = sourceTier;
     else setQuality(video.hidden ? "audio" : String(Math.min(720, Number(sourceTier))));
-    load(position() || pendingSeek, true);
+    load(position(), true);
   } else if (quality.value === "auto" && Number(activeQuality) > 720) {
     // A browser can reject a high-resolution H.264 stream even after GPU startup.
     activeQuality = "720";
@@ -463,7 +511,7 @@ video.onerror = async () => {
 video.onplaying = () => {
   playing = true;
   if (!video.muted || preferences.muted) $("enableSound").hidden = true;
-  notice();
+  finishReadyLoad();
   if (!$("analysis").hidden) analysis.activate();
 };
 video.onplay = () => icon($("play"), "pause", "暂停");
@@ -472,9 +520,10 @@ const continuous = $("continuous");
 continuous.checked = preferences.continuous;
 continuous.onchange = () => remember("continuous", continuous.checked);
 video.onended = async () => {
+  if (directoryLoad) return;
   if (streamId && (await recoverStream())) return;
-  notice();
   if (preferences.continuous && index + 1 < files.length) select(index + 1);
+  else notice();
 };
 function clock(seconds) {
   const t = Math.floor(seconds) || 0;
@@ -508,17 +557,21 @@ function seekTo(seconds) {
   const limit = activeQuality === "original" ? duration : duration - 0.1;
   const t = Math.max(0, Math.min(seconds, limit));
   if (!video.hasAttribute("src")) offset = t;
-  else if (activeQuality === "original") video.currentTime = t;
-  else load(t, !video.paused);
+  else if (activeQuality === "original") {
+    beginLoading();
+    if (video.readyState === video.HAVE_NOTHING) pendingSeek = t;
+    else video.currentTime = t;
+  } else load(t, !video.paused);
   update();
 }
 function applyVideoSettings() {
   const angle = Number($("rotation").value);
   const flip = $("flip").value;
-  video.classList.toggle("sideways", angle % 180 !== 0);
+
   // Flip along the screen axes after rotating the picture.
   const mirror = flip === "horizontal" ? "scaleX(-1)" :
     flip === "vertical" ? "scaleY(-1)" : "";
+  video.classList.toggle("sideways", angle % 180 !== 0);
   video.style.transform = mirror || angle ? `${mirror} rotate(${angle}deg)` : "";
   // Source changes (including transcoded seeks) restore defaultPlaybackRate.
   video.defaultPlaybackRate = video.playbackRate = Number($("speed").value);
@@ -672,6 +725,7 @@ $("popout").onclick = () => {
   hideCompatibility();
   video.removeAttribute("src");
   video.load();
+  pendingSeek = 0;
   offset = time;
   update();
   notice("已在独立窗口播放，点击播放可在此继续");

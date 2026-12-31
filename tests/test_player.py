@@ -229,6 +229,8 @@ class PlayerTests(unittest.TestCase):
             mode, failed, active = reports[0]
             self.assertFalse(failed)
             self.assertNotIn('/private/video', mode)
+            for binary in candidates:
+                self.assertNotIn(binary, mode)
             if len(candidates) == 1:
                 self.assertEqual(data, b'cpu\n')
                 self.assertIsNone(active)
@@ -236,7 +238,7 @@ class PlayerTests(unittest.TestCase):
             else:
                 self.assertEqual(data, fragment)
                 self.assertEqual(active, device)
-                self.assertIn(sys.executable, mode)
+                self.assertEqual(mode, 'VAAPI')
 
     def test_encoder_fallback(self):
         header = b'\x00\x00\x00\x0cmoovmdat'
